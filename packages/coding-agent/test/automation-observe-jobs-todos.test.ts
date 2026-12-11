@@ -100,6 +100,36 @@ describe("jobs/todos observation", () => {
 		expect(module.status?.()).toMatchObject({ todos: { open: 1, done: 1, phases: 1 } });
 	});
 
+	it("flags todos truncated when only a phase name or notes were cut", async () => {
+		for (const phase of [
+			{ name: "n".repeat(800), tasks: [{ content: "a", status: "pending" }] },
+			{ name: "P", tasks: [{ content: "a", status: "pending", notes: Array.from({ length: 30 }, () => "n") }] },
+			{ name: "P", tasks: [{ content: "a", status: "pending", notes: ["n".repeat(800)] }] },
+		] as TodoPhase[]) {
+			const { module } = setup([], [phase]);
+			const result = await module.ops.todos.handler({});
+			if (!result.ok) throw new Error(result.message);
+			const value = result.value as { truncated: boolean };
+			expect(value.truncated).toBe(true);
+		}
+	});
+
+	it("bounds the job label in rows and job_start events", async () => {
+		const jobs: AsyncJob[] = [];
+		const { journal, module, changed } = setup(jobs);
+		const detach = module.attach();
+		jobs.push(job("j1", "running", { label: "L".repeat(100_000) }));
+		changed();
+		detach();
+		const result = await journal.events(0, 100, 0);
+		if (result.kind !== "events") throw new Error("expired");
+		const start = result.events.find(e => e.type === "job_start");
+		expect(JSON.stringify(start?.data).length).toBeLessThan(10_000);
+		const rows = await module.ops.jobs.handler({});
+		if (!rows.ok) throw new Error(rows.message);
+		expect(JSON.stringify(rows.value).length).toBeLessThan(10_000);
+	});
+
 	it("job_cancel reports not_found for unknown ids and cancels known ones", async () => {
 		const { module, cancelled } = setup([job("a", "running")]);
 		expect(module.ops.job_cancel.session).toBe(true);

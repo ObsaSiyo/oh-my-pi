@@ -793,6 +793,25 @@ describe("ExtensionUiController hook dialogs", () => {
 		expect(closed).toEqual(["confirm:Deploy?:approved", "input:Name?:cancelled"]);
 	});
 
+	it("records a tool approval prompt as a confirm dialog for automation approvals and dialog hooks", async () => {
+		const h = makeHarness();
+		const closed: string[] = [];
+		const track = h.ctx.trackDialog as Mock<InteractiveModeContext["trackDialog"]>;
+		track.mockImplementation((kind, title) => state => closed.push(`${kind}:${title}:${state}`));
+		const ui = await h.init();
+		const abort = new AbortController();
+		const answer = ui.approve!(
+			{ full: "Allow tool: bash\nCommand: rm -rf build", compact: "bash: rm -rf build" },
+			{ signal: abort.signal },
+		);
+		expect(track.mock.calls.map(([kind, title, message]) => [kind, title, message])).toEqual([
+			["confirm", "bash: rm -rf build", "Allow tool: bash\nCommand: rm -rf build"],
+		]);
+		abort.abort();
+		expect(await answer).toBe("deny");
+		expect(closed).toEqual(["confirm:bash: rm -rf build:cancelled"]);
+	});
+
 	it("queues a second selector instead of clobbering the open one, skipping it if it aborts before its turn", async () => {
 		for (const abortQueuedFirst of [false, true]) {
 			const h = makeHarness();

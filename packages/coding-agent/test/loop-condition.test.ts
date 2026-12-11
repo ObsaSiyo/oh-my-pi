@@ -75,6 +75,43 @@ describe("evaluateLoopCondition", () => {
 		expect(await pending).toEqual({ kind: "aborted" });
 	});
 
+	// Real subprocess on purpose: the behaviour under test is that the OS process is gone.
+	// The pidfile and the exit are observed by polling with a bounded deadline, since the
+	// kill is delivered asynchronously by the OS; no fixed sleep decides the outcome.
+	it("kills the condition's child processes when the user aborts", async () => {
+		const pidFile = `${tempDir.path()}/child.pid`;
+		const controller = new AbortController();
+		const pending = run(`sleep 100 & echo $! > '${pidFile}'; wait`, false, { signal: controller.signal });
+		const until = async (check: () => Promise<boolean> | boolean, what: string) => {
+			const deadline = Date.now() + 10_000;
+			while (!(await check())) {
+				if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+				await Bun.sleep(20);
+			}
+		};
+		await until(
+			async () => (await Bun.file(pidFile).exists()) && (await Bun.file(pidFile).text()).trim() !== "",
+			"pidfile",
+		);
+		const pid = Number((await Bun.file(pidFile).text()).trim());
+		const alive = () => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		expect(alive()).toBe(true);
+		controller.abort();
+		expect(await pending).toEqual({ kind: "aborted" });
+		try {
+			await until(() => !alive(), "child exit");
+		} finally {
+			if (alive()) process.kill(pid, "SIGKILL");
+		}
+	});
+
 	it("scopes the persistent condition shell per owning session", async () => {
 		expect(await run("export LOOP_READY=1", false, { sessionId: "session-a" })).toEqual({ kind: "continue" });
 		expect(await run('test -n "$LOOP_READY"', false, { sessionId: "session-a" })).toEqual({ kind: "continue" });

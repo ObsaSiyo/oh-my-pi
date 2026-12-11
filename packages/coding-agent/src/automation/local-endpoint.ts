@@ -188,27 +188,68 @@ const APPROVAL_OPS = new Set([
 const REQUEST_ID_TTL_MS = 10 * 60_000;
 const MAX_REMEMBERED_REQUESTS = 256;
 
-/** Per-host memory of recent `requestId`s so a client retry never acts twice (spec A12). */
+/**
+ * Per-host memory of recent `requestId`s so a client retry never acts twice (spec A12). A key reused for a
+ * different request is refused rather than answered with the first request's result.
+ */
 export class RequestDedupe {
-	readonly #entries = new Map<string, { at: number; result: Promise<AutomationResult<unknown>> }>();
+	readonly #entries = new Map<
+		string,
+		{ at: number; fingerprint: string; result: Promise<AutomationResult<unknown>> }
+	>();
 	readonly #now: () => number;
 
 	constructor(now: () => number = Date.now) {
 		this.#now = now;
 	}
 
-	run(requestId: string, act: () => Promise<AutomationResult<unknown>>): Promise<AutomationResult<unknown>> {
+	run(
+		requestId: string,
+		fingerprint: string,
+		act: () => Promise<AutomationResult<unknown>>,
+	): Promise<AutomationResult<unknown>> {
 		const now = this.#now();
 		for (const [id, entry] of this.#entries) {
 			if (now - entry.at <= REQUEST_ID_TTL_MS && this.#entries.size <= MAX_REMEMBERED_REQUESTS) break;
 			this.#entries.delete(id);
 		}
 		const seen = this.#entries.get(requestId);
-		if (seen) return seen.result;
+		if (seen) {
+			return seen.fingerprint === fingerprint
+				? seen.result
+				: Promise.resolve(fail("invalid_argument", "requestId was already used for a different request"));
+		}
 		const result = act();
-		this.#entries.set(requestId, { at: now, result });
+		const entry = { at: now, fingerprint, result };
+		this.#entries.set(requestId, entry);
+		// A refusal acted on nothing: release the key so a retry acts. `unavailable` may wrap a host error
+		// thrown mid-action, and a rejection is an unknown outcome; both stay cached.
+		result.then(
+			outcome => {
+				if (!outcome.ok && outcome.error !== "unavailable" && this.#entries.get(requestId) === entry) {
+					this.#entries.delete(requestId);
+				}
+			},
+			() => {},
+		);
 		return result;
 	}
+}
+
+/** Key-order-independent identity of a request, excluding transport fields. */
+function requestFingerprint(request: Record<string, unknown>): string {
+	const canonical = (value: unknown): unknown => {
+		if (Array.isArray(value)) return value.map(canonical);
+		if (typeof value !== "object" || value === null) return value;
+		const record = value as Record<string, unknown>;
+		return Object.fromEntries(
+			Object.keys(record)
+				.sort()
+				.map(key => [key, canonical(record[key])]),
+		);
+	};
+	const { v: _v, token: _token, requestId: _requestId, ...rest } = request;
+	return JSON.stringify(canonical(rest));
 }
 
 interface DiscoveryMetadata {
@@ -308,7 +349,7 @@ export async function handleAutomationRequest(
 	}
 	const act = (): Promise<AutomationResult<unknown>> =>
 		observed ? Promise.resolve(observed.handler(request)) : routeControlOp(controller, op, request);
-	return requestId && dedupe ? dedupe.run(requestId, act) : act();
+	return requestId && dedupe ? dedupe.run(requestId, requestFingerprint(request), act) : act();
 }
 
 async function routeControlOp(
@@ -578,6 +619,11 @@ export async function requestAutomation(
 		throw new Error(`Several automation endpoints are live; pass --pid (${hosts.map(host => host.pid).join(", ")})`);
 	}
 	const host = hosts[0]!;
+	// The host drops an oversized line without answering; refuse it here so the outcome is definite.
+	const frame = JSON.stringify({ v: AUTOMATION_ENDPOINT_VERSION, token: host.token, ...request });
+	if (Buffer.byteLength(frame, "utf8") > MAX_REQUEST_BYTES) {
+		return fail("invalid_argument", `Request exceeds ${MAX_REQUEST_BYTES / 1024} KiB; nothing was sent`);
+	}
 	// A long-poll holds the connection for its wait; approvals for the confirmation window.
 	const waitMs = request.op === "events" && typeof request.waitMs === "number" ? request.waitMs : 0;
 	const timeoutMs = APPROVAL_OPS.has(request.op)
@@ -610,6 +656,6 @@ export async function requestAutomation(
 			reject(new Error("Automation endpoint closed without answering; the outcome is unknown"));
 		},
 	);
-	connection.send(JSON.stringify({ v: AUTOMATION_ENDPOINT_VERSION, token: host.token, ...request }));
+	connection.send(frame);
 	return promise;
 }

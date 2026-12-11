@@ -61,14 +61,8 @@ import {
 	type WordCompletionQuery,
 	wordCompletionQuery,
 } from "../view-model/prompt/word-completion";
-import {
-	consumeLoopLimitIteration,
-	createLoopLimitRuntime,
-	isLoopDurationExpired,
-	isLoopLimitExhausted,
-	type LoopLimitConfig,
-} from "../loop-limit";
-import type { LoopConditionConfig, LoopLimitRuntime } from "../view-model/status-line/loop";
+import { consumeLoopLimitIteration, createLoopLimitRuntime, type LoopLimitConfig } from "../loop-limit";
+import type { LoopConditionConfig } from "../view-model/status-line/loop";
 import { requestTextPrediction, textPredictionBackend } from "../../predict/client";
 import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "../../session/agent-session";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
@@ -92,7 +86,7 @@ import { createSkillPromptMessage } from "../skill-command";
 import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins";
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
 import { listLogoutAccounts, logoutCredential } from "../../slash-commands/helpers/logout";
-import type { AutomationHost } from "../../automation/host";
+import type { AutomationHost, LoopEndReason } from "../../automation/host";
 import { cfgAutomationLocalEndpoint } from "../../automation/settings";
 import { cfgSttEnabled } from "../../stt/settings";
 import { defaultLoadModeForToolName } from "../../tools/essential-tools";
@@ -115,6 +109,7 @@ import { claimRpcInput, readRpcInputFrames } from "./rpc-input";
 import { pageRpcMessages, RPC_MESSAGES_PAGE_BUSY_ERROR, RpcMessagesPageError } from "./rpc-messages";
 import { RpcBtwController } from "./rpc-btw";
 import { startRpcAutomationHost } from "./rpc-automation";
+import { createRpcLoopReplay, type RpcLoop } from "./rpc-loop-replay";
 import { RpcGoalController } from "./rpc-goal";
 import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
 import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
@@ -2302,24 +2297,15 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	session.scheduledPrompts.start();
 
 	/** RPC-owned `loop_start` state; replayed after each idle `agent_end` until its budget is spent. */
-	let rpcLoop:
-		| {
-				prompt: string;
-				limit: LoopLimitRuntime;
-				sessionId: string;
-				/** `while`/`until` gate, run before each replay. */
-				condition?: LoopConditionConfig;
-				/** Stops the condition command in flight when the loop ends. */
-				conditionAbort?: AbortController;
-				replaying?: boolean;
-				iterations?: number;
-		  }
-		| undefined;
-	/** End the RPC loop, stopping its condition command if one is running. */
-	const stopRpcLoop = (): void => {
-		rpcLoop?.conditionAbort?.abort();
+	let rpcLoop: RpcLoop | undefined;
+	/** End `loop` if it is still the active one, stopping its condition command, and journal why. */
+	const endRpcLoop = (loop: RpcLoop | undefined, reason: LoopEndReason, message?: string): void => {
+		if (!loop || rpcLoop !== loop) return;
+		loop.conditionAbort?.abort();
 		rpcLoop = undefined;
+		automationHost?.loopChanged({ state: "ended", reason, ...(message ? { message } : {}), limit: loop.limit });
 	};
+	const stopRpcLoop = (): void => endRpcLoop(rpcLoop, "stopped");
 	// Output all agent events as JSON; prompt results follow the frame that settled them.
 	session.subscribe(event => {
 		sessionEvents.forward(event);
@@ -2550,75 +2536,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			});
 			return "admitted";
 		});
+
 	/** Submit one loop iteration through the same ordered path as a host `prompt` (no `prompt_result` id). */
-	const replayRpcLoop = async (loop: NonNullable<typeof rpcLoop>): Promise<void> => {
-		if (rpcLoop !== loop || loop.replaying) return;
-		loop.replaying = true;
-		try {
-			// `isStreaming` can outlive `agent_end` during run teardown, and another turn (queued
-			// follow-up, goal continuation) may take over: replay once the session is idle.
-			await session.waitForIdle();
-		} finally {
-			loop.replaying = false;
-		}
-		if (rpcLoop !== loop) return;
-		if (shutdownState.requested || session.sessionId !== loop.sessionId) {
-			rpcLoop = undefined;
-			return;
-		}
-		// An exhausted budget ends the loop before the condition command runs one last time for nothing.
-		if (isLoopLimitExhausted(loop.limit) || isLoopDurationExpired(loop.limit)) {
-			rpcLoop = undefined;
-			return;
-		}
-		// Same gate as the TUI `/loop`: before the budget consume, so a halt never burns an iteration.
-		if (loop.condition) {
-			const controller = new AbortController();
-			loop.conditionAbort = controller;
-			const verdict = await evaluateSessionLoopCondition(
-				loop.condition,
-				session.sessionManager,
-				cfgLoopConditionTimeoutMs.get(session.settings),
-				controller.signal,
-			).finally(() => {
-				if (loop.conditionAbort === controller) loop.conditionAbort = undefined;
-			});
-			if (rpcLoop !== loop || shutdownState.requested) return;
-			if (verdict.kind !== "continue") {
-				rpcLoop = undefined;
-				if (verdict.kind !== "aborted") {
-					output({
-						type: "notice",
-						level: verdict.kind === "error" ? "error" : "info",
-						message: verdict.message,
-						source: "loop",
-					});
-				}
-				return;
-			}
-			// The condition awaited a child process: another turn may have started meanwhile.
-			if (session.isStreaming) return;
-		}
-		// Budget admission: a refused replay is dropped and reported, and the loop stops (never completes).
-		const refusal = await session.refuseAutomatedTurn(loop.prompt, "Loop replay", {
-			turnsRemaining: loop.limit.kind === "iterations" ? loop.limit.remaining : undefined,
-			deadlineAt: loop.limit.kind === "duration" ? loop.limit.deadlineMs : undefined,
-		});
-		if (rpcLoop !== loop || shutdownState.requested) return;
-		if (refusal) {
-			rpcLoop = undefined;
-			output({
-				type: "notice",
-				level: "error",
-				message: `Loop stopped, not completed: ${refusal.reason}`,
-				source: "loop",
-			});
-			return;
-		}
-		if (!consumeLoopLimitIteration(loop.limit)) {
-			rpcLoop = undefined;
-			return;
-		}
+	const dispatchRpcLoopIteration = async (loop: RpcLoop): Promise<void> => {
 		loop.iterations = (loop.iterations ?? 0) + 1;
 		const loopRunner = session.extensionRunner;
 		if (loopRunner?.hasHandlers("loop_iteration")) {
@@ -2637,18 +2557,36 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			const outcome = await dispatchOrderedUserInput(command, ticket);
 			if (outcome === "local") promptResults.discard(ticket);
 			if (outcome === "cancelled") promptResults.dropped(ticket);
-			if (outcome !== "admitted" && outcome !== "builtin-agent" && rpcLoop === loop) rpcLoop = undefined;
+			if (outcome !== "admitted" && outcome !== "builtin-agent") endRpcLoop(loop, "failed");
 		} catch (loopError) {
 			promptResults.discard(ticket);
-			if (rpcLoop === loop) rpcLoop = undefined;
-			output({
-				type: "notice",
-				level: "error",
-				message: `Loop stopped: ${toError(loopError).message}`,
-				source: "loop",
-			});
+			const message = `Loop stopped: ${toError(loopError).message}`;
+			endRpcLoop(loop, "failed", message);
+			output({ type: "notice", level: "error", message, source: "loop" });
 		}
 	};
+	const replayRpcLoop = createRpcLoopReplay({
+		current: () => rpcLoop,
+		end: endRpcLoop,
+		session,
+		isShuttingDown: () => shutdownState.requested,
+		evaluateCondition: (condition, signal) =>
+			evaluateSessionLoopCondition(
+				condition,
+				session.sessionManager,
+				cfgLoopConditionTimeoutMs.get(session.settings),
+				signal,
+			),
+		notice: (level, message) => output({ type: "notice", level, message, source: "loop" }),
+		refuse: async loop =>
+			(
+				await session.refuseAutomatedTurn(loop.prompt, "Loop replay", {
+					turnsRemaining: loop.limit.kind === "iterations" ? loop.limit.remaining : undefined,
+					deadlineAt: loop.limit.kind === "duration" ? loop.limit.deadlineMs : undefined,
+				})
+			)?.reason,
+		dispatch: dispatchRpcLoopIteration,
+	});
 
 	// Abort controllers for builtin commands whose work outlives the prompt
 	// response (e.g. the `/mcp reauth` browser wait, dispatched through
@@ -2670,8 +2608,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	): Promise<void> => {
 		const limit = createLoopLimitRuntime(config)!;
 		consumeLoopLimitIteration(limit);
-		const loop: NonNullable<typeof rpcLoop> = { prompt, limit, sessionId: session.sessionId, condition };
+		const loop: RpcLoop = { prompt, limit, sessionId: session.sessionId, condition };
 		rpcLoop = loop;
+		automationHost?.loopChanged({ state: "started", limit });
 		const loopCommand: OrderedUserInput = { type: "prompt", message: prompt };
 		inputGate.accept(loopCommand);
 		const ticket = promptResults.begin(requestId);
@@ -2679,28 +2618,39 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			const outcome = await dispatchOrderedUserInput(loopCommand, ticket);
 			if (outcome === "local") promptResults.discard(ticket);
 			if (outcome === "cancelled") promptResults.dropped(ticket);
-			if ((outcome === "local" || outcome === "cancelled") && rpcLoop === loop) rpcLoop = undefined;
+			if (outcome === "local" || outcome === "cancelled") endRpcLoop(loop, "failed");
 		} catch (loopSetupError) {
 			promptResults.discard(ticket);
-			if (rpcLoop === loop) rpcLoop = undefined;
+			endRpcLoop(loop, "failed");
 			throw loopSetupError;
 		}
 	};
 
-	/** Send a prompt the automation endpoint approved, through the same ordered path as a host command. */
-	const sendAutomationPrompt = async (prompt: string, queued: boolean): Promise<void> => {
-		const command: OrderedUserInput = { type: queued ? "follow_up" : "prompt", message: prompt };
+	/**
+	 * Send a prompt the automation endpoint approved, through the same ordered path as a host command.
+	 * Queued as a follow-up when a turn holds the session at dispatch, otherwise it starts one.
+	 */
+	const sendAutomationPrompt = async (prompt: string): Promise<"queued" | "started"> => {
+		const command: OrderedUserInput = { type: "prompt", message: prompt, streamingBehavior: "followUp" };
 		inputGate.accept(command);
-		// A `prompt` dispatch needs a ticket; with no request id its result frame carries no id.
-		const ticket = queued ? undefined : promptResults.begin(undefined);
+		// With no request id its result frame carries no id.
+		const ticket = promptResults.begin(undefined);
+		let outcome: OrderedInputOutcome;
 		try {
-			const outcome = await dispatchOrderedUserInput(command, ticket);
-			if (ticket && outcome === "local") promptResults.discard(ticket);
-			if (ticket && outcome === "cancelled") promptResults.dropped(ticket);
+			outcome = await dispatchOrderedUserInput(command, ticket);
 		} catch (sendError) {
-			if (ticket) promptResults.discard(ticket);
+			promptResults.discard(ticket);
 			throw sendError;
 		}
+		if (outcome === "local") {
+			promptResults.discard(ticket);
+			throw new Error("The prompt was handled by an input hook");
+		}
+		if (outcome === "cancelled") {
+			promptResults.dropped(ticket);
+			throw new Error("The prompt was cancelled before it was sent");
+		}
+		return promptResults.wasQueued(ticket) ? "queued" : "started";
 	};
 
 	/** Publish or withdraw the local automation endpoint; confirmations go to the client as `confirm` requests. */
@@ -2735,11 +2685,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				await session.abort({ reason: USER_INTERRUPT_LABEL });
 				return { wasStreaming, stopped };
 			},
-			sendPrompt: (prompt, queued) => {
-				sendAutomationPrompt(prompt, queued).catch((sendError: unknown) =>
-					output({ type: "notice", level: "error", message: toError(sendError).message, source: "automation" }),
-				);
-			},
+			sendPrompt: sendAutomationPrompt,
 			loop: {
 				state: () =>
 					rpcLoop
@@ -3000,6 +2946,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					await goalController.settled();
 				}
 				if (!result.data.cancelled) {
+					// The loop replays its prompt into the session it started in; another session ends it.
+					if (rpcLoop && rpcLoop.sessionId !== session.sessionId) endRpcLoop(rpcLoop, "session_switched");
 					inputGate.commitSessionChange(command);
 					// `branch` leaves a live run streaming to its normal yield; new/switch detach it.
 					if (command.type !== "branch" && command.type !== "fork") promptResults.abortOpen();

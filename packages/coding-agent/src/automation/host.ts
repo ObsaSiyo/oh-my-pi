@@ -8,6 +8,7 @@
  * prompt is sent come from the host.
  */
 import { type AdmissionRefusal, evaluateAdmission, reportAdmissionRefusal } from "../budget/admission";
+import type { LoopLimitRuntime } from "../modes/view-model/status-line/loop";
 import type { AgentSession } from "../session/agent-session";
 import { resolveScheduleWhen } from "../session/scheduled-prompts";
 import {
@@ -44,8 +45,11 @@ export interface AutomationHostAdapter {
 	isShuttingDown(): boolean;
 	/** The host's `/loop` state for `status`; `null` when off. */
 	loop(): AutomationLoopState | null;
-	/** Send an approved prompt: a follow-up when `queued`, otherwise a new turn. Reports its own errors. */
-	sendPrompt(prompt: string, queued: boolean): void;
+	/**
+	 * Send an approved prompt the way the composer does: queued as a follow-up while a turn runs,
+	 * otherwise a new turn. Resolves with the admission the session gave it; rejects when refused.
+	 */
+	sendPrompt(prompt: string): Promise<"queued" | "started">;
 	/** Called after an approved schedule was added. */
 	onScheduled?(id: number): void;
 	/** Loop and goal controls; they use {@link AutomationHostKit.approve} before acting. */
@@ -82,11 +86,29 @@ const TURN_STARTING_OPS: Record<string, true> = {
 	goal_resume: true,
 };
 
+/** Why a loop ended, as journalled in the `loop` event. */
+export type LoopEndReason =
+	| "stopped"
+	| "limit"
+	| "condition"
+	| "condition_error"
+	| "session_switched"
+	| "failed"
+	| "budget"
+	| "shutdown";
+
+/** One `/loop` (or RPC `loop_start`) state change, journalled as a `loop` event. */
+export type LoopChange =
+	| { state: "started" | "paused" | "resumed"; limit?: LoopLimitRuntime | null }
+	| { state: "ended"; reason: LoopEndReason; message?: string; limit?: LoopLimitRuntime | null };
+
 export interface AutomationHost {
 	readonly approvals: ApprovalRegistry;
 	readonly controller: AutomationHostController;
 	/** Record one extension/tool dialog in approvals while it is open; returns its resolver. */
 	observeDialog(kind: string, title: string, effect: string): (state: DialogOutcome) => void;
+	/** Journal a loop state change from the host's loop. */
+	loopChanged(change: LoopChange): void;
 	/** Withdraw the endpoint and detach every feed. */
 	stop(): void;
 }
@@ -96,6 +118,8 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 	let publication: AutomationEndpointPublication | undefined;
 	let disposed = false;
 	let approvalPending = false;
+	// Stopping withdraws an open confirmation; its late answer is stale.
+	const stopped = new AbortController();
 	const journal = new ObservationJournal(adapter.sessionId(), adapter.journalOptions);
 	const approvals = new ApprovalRegistry(journal);
 	// One AgentSession serves `/new` and resume; journal under whichever id the host shows now.
@@ -150,34 +174,36 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 		sessionId: string,
 	): Promise<ApprovalOutcome> => {
 		if (approvalPending) return "busy";
-		// An extension policy may decide first: the first `deny` refuses, an `allow` skips the prompt.
-		const policy = await adapter.session().extensionRunner?.emitAutomationRequest({
-			type: "automation_request",
-			op: kind,
-			sessionId,
-			effect: message,
-		});
-		if (policy?.decision === "deny" || policy?.decision === "allow") {
-			const approvalId = approvals.open(kind, title, message, 0);
-			const allowed = policy.decision === "allow" && adapter.sessionId() === sessionId;
-			approvals.resolve(approvalId, allowed ? "approved" : policy.decision === "deny" ? "denied" : "stale");
-			return allowed ? "ok" : policy.decision === "deny" ? "denied" : "stale";
-		}
+		// Claimed before the policy await so a concurrent request cannot slip past it.
 		approvalPending = true;
-		const signal = AbortSignal.timeout(CONFIRM_TIMEOUT_MS);
-		const approvalId = approvals.open(kind, title, message, CONFIRM_TIMEOUT_MS);
 		try {
+			// An extension policy may decide first: the first `deny` refuses, an `allow` skips the prompt.
+			const policy = await adapter.session().extensionRunner?.emitAutomationRequest({
+				type: "automation_request",
+				op: kind,
+				sessionId,
+				effect: message,
+			});
+			if (policy?.decision === "deny" || policy?.decision === "allow") {
+				const approvalId = approvals.open(kind, title, message, 0);
+				const allowed = policy.decision === "allow" && adapter.sessionId() === sessionId;
+				approvals.resolve(approvalId, allowed ? "approved" : policy.decision === "deny" ? "denied" : "stale");
+				return allowed ? "ok" : policy.decision === "deny" ? "denied" : "stale";
+			}
+			const timeout = AbortSignal.timeout(CONFIRM_TIMEOUT_MS);
+			const signal = AbortSignal.any([timeout, stopped.signal]);
+			const approvalId = approvals.open(kind, title, message, CONFIRM_TIMEOUT_MS);
 			let confirmed = false;
 			try {
 				confirmed = await adapter.confirm(title, message, signal);
 			} catch {
 				confirmed = false;
 			}
-			if (adapter.sessionId() !== sessionId || adapter.isShuttingDown()) {
+			if (disposed || adapter.sessionId() !== sessionId || adapter.isShuttingDown()) {
 				approvals.resolve(approvalId, "stale");
 				return "stale";
 			}
-			approvals.resolve(approvalId, confirmed ? "approved" : signal.aborted ? "timeout" : "denied");
+			approvals.resolve(approvalId, confirmed ? "approved" : timeout.aborted ? "timeout" : "denied");
 			return confirmed ? "ok" : "denied";
 		} finally {
 			approvalPending = false;
@@ -248,11 +274,16 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 				adapter.sessionId(),
 			);
 			if (outcome !== "ok") return refusal(outcome);
-			// Same admission as a tray retry: queued behind a running turn, otherwise a new turn.
-			const queued = adapter.session().isStreaming;
+			// The session decides the admission when it takes the prompt; a turn that started
+			// meanwhile queues it instead of refusing it as busy.
 			const afterSequence = journal.sequence;
-			adapter.sendPrompt(prompt, queued);
-			if (queued) return { ok: true, value: { admission: "queued", afterSequence } };
+			let admission: "queued" | "started";
+			try {
+				admission = await adapter.sendPrompt(prompt);
+			} catch (error) {
+				return { ok: false, error: "unavailable", message: error instanceof Error ? error.message : String(error) };
+			}
+			if (admission === "queued") return { ok: true, value: { admission: "queued", afterSequence } };
 			// A started prompt opens its run at once; hand back that run's id for correlation.
 			let runId: string | undefined;
 			for (let cursor = afterSequence; !runId;) {
@@ -282,6 +313,7 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 	const stop = (): void => {
 		if (disposed) return;
 		disposed = true;
+		stopped.abort();
 		for (const detach of detachFeeds) detach();
 		journal.close();
 		void publication?.close();
@@ -293,6 +325,14 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 		observeDialog: (kind, title, effect) => {
 			const approvalId = approvals.open(kind, title, effect, 0);
 			return state => approvals.resolve(approvalId, state);
+		},
+		loopChanged: change => {
+			const { limit, ...rest } = change;
+			journal.emit("loop", {
+				...rest,
+				...(limit?.kind === "iterations" ? { remaining: limit.remaining } : {}),
+				...(limit?.kind === "duration" ? { deadlineMs: limit.deadlineMs } : {}),
+			});
 		},
 		stop,
 	};

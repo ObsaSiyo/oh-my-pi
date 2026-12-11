@@ -134,6 +134,38 @@ describe("runs observation", () => {
 		expect(starts.at(-1)?.sessionId).toBe("s2");
 	});
 
+	test("a run interrupted by a session switch is not closed a second time when it ends", async () => {
+		const { journal, fire } = setup();
+		journals.push(journal);
+		fire({ type: "agent_start" });
+		journal.switchSession("s2");
+		fire({ type: "agent_end", messages: [] });
+		const result = await journal.events(0, 100, 0);
+		if (result.kind !== "events") throw new Error("expected events");
+		expect(result.events.map(e => e.type)).toEqual(["run_start", "interrupted", "session_switched"]);
+	});
+
+	test("a tool call interrupted by a session switch is not closed a second time when it ends", async () => {
+		const { journal, fire } = setup();
+		journals.push(journal);
+		fire({ type: "agent_start" });
+		fire({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: {} });
+		journal.switchSession("s2");
+		fire({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", result: "ok" });
+		const result = await journal.events(0, 100, 0);
+		if (result.kind !== "events") throw new Error("expected events");
+		expect(result.events.filter(e => e.type === "tool_end")).toEqual([]);
+	});
+
+	test("bounds the retry fallback reason", async () => {
+		const { journal, fire } = setup();
+		journals.push(journal);
+		fire({ type: "retry_fallback_applied", from: "a", to: "b", role: "default", reason: "r".repeat(100_000) });
+		const result = await journal.events(0, 100, 0);
+		if (result.kind !== "events") throw new Error("expected events");
+		expect(JSON.stringify(result.events[0]?.data).length).toBeLessThan(10_000);
+	});
+
 	test("events long-poll wakes on emit", async () => {
 		const { runs, journal, fire } = setup();
 		journals.push(journal);

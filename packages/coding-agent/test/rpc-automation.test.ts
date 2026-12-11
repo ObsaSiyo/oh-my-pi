@@ -82,7 +82,7 @@ async function setup(
 			),
 		isShuttingDown: () => false,
 		interrupt: async () => ({ wasStreaming: false, stopped: [] }),
-		sendPrompt: () => {},
+		sendPrompt: async () => "started",
 		loop: {
 			state: () => null,
 			start: async (...args) => {
@@ -179,6 +179,17 @@ describe("parseRpcLoopCondition", () => {
 		expect(parseRpcLoopCondition(undefined, "bun test")).toEqual({ command: "bun test", until: true });
 		expect(typeof parseRpcLoopCondition("a", "b")).toBe("string");
 		expect(typeof parseRpcLoopCondition(" ", undefined)).toBe("string");
+	});
+
+	it("withdraws a pending client confirm when the endpoint stops and does not act on a late answer", async () => {
+		const { host, scheduled, pending, firstFrame } = await setup();
+		const result = host.controller.addSchedule("hello", "5m");
+		const frame = await firstFrame;
+		host.stop();
+		// The open confirm is cancelled at once instead of lingering until its timeout.
+		expect(pending.get(frame.id as string)).toBeUndefined();
+		expect(await result).toMatchObject({ ok: false });
+		expect(scheduled).toEqual([]);
 	});
 });
 
