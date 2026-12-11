@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,7 +17,16 @@ function tempDir(): string {
 	return dir;
 }
 
+// Journals stamp `OMP_BOT_ID` into ids; a bot running this suite must not change the expected ids.
+let savedBotId: string | undefined;
+beforeEach(() => {
+	savedBotId = process.env.OMP_BOT_ID;
+	delete process.env.OMP_BOT_ID;
+});
+
 afterEach(() => {
+	if (savedBotId === undefined) delete process.env.OMP_BOT_ID;
+	else process.env.OMP_BOT_ID = savedBotId;
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
