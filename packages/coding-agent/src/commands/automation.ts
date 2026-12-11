@@ -63,7 +63,9 @@ export default class Automation extends Command {
 		minutes: Flags.integer({ description: "Loop bound: minutes (loop-start)" }),
 		when: Flags.string({ description: "Due time in /schedule syntax: 2h30m, 14:05 or reset (schedule-add)" }),
 		id: Flags.string({ description: "Scheduled prompt id (schedule-cancel), subagent id or job id" }),
-		after: Flags.integer({ description: "Event sequence to read after (events); default: the current one" }),
+		after: Flags.integer({
+			description: "Event sequence to read after (events); default 0, or the current one with --follow",
+		}),
 		wait: Flags.integer({ description: "Seconds to wait for the next event (events), at most 30" }),
 		follow: Flags.boolean({ description: "Keep printing events as JSON lines until interrupted (events)" }),
 		limit: Flags.integer({ description: "Most entries to return (events, trace, logs)" }),
@@ -257,27 +259,35 @@ function numberField(value: unknown, field: string): number | undefined {
 /**
  * `events --follow`: long-poll the journal and print each event as one JSON line. An expired
  * cursor prints a resync line with the current status, then continues from its sequence.
+ * A refusal stops following like any other failed request: JSON result on stdout, exit code 1.
  */
 async function followEvents(pid: number | undefined, after: number | undefined): Promise<void> {
+	class Refused extends Error {}
 	const read = async (request: AutomationRequest): Promise<unknown> => {
 		const result = await requestAutomation(request, { pid });
-		if (!result.ok) throw new Error(`${result.error}: ${result.message}`);
-		return result.value;
+		if (result.ok) return result.value;
+		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+		throw new Refused();
 	};
-	let cursor = after ?? numberField(await read({ op: "status" }), "sequence") ?? 0;
-	for (;;) {
-		const page = await read({ op: "events", after: cursor, waitMs: MAX_WAIT_MS - 5_000 });
-		if (!page || typeof page !== "object") return;
-		if ("expired" in page && page.expired === true) {
-			process.stdout.write(`${JSON.stringify({ type: "resync", status: await read({ op: "status" }) })}\n`);
-			cursor = numberField(page, "sequence") ?? cursor;
-			continue;
+	try {
+		let cursor = after ?? numberField(await read({ op: "status" }), "sequence") ?? 0;
+		for (;;) {
+			const page = await read({ op: "events", after: cursor, waitMs: MAX_WAIT_MS - 5_000 });
+			if (!page || typeof page !== "object") return;
+			if ("expired" in page && page.expired === true) {
+				process.stdout.write(`${JSON.stringify({ type: "resync", status: await read({ op: "status" }) })}\n`);
+				cursor = numberField(page, "sequence") ?? cursor;
+				continue;
+			}
+			const events: unknown = "events" in page ? page.events : [];
+			if (!Array.isArray(events)) return;
+			for (const event of events) {
+				process.stdout.write(`${JSON.stringify(event)}\n`);
+				cursor = numberField(event, "sequence") ?? cursor;
+			}
 		}
-		const events: unknown = "events" in page ? page.events : [];
-		if (!Array.isArray(events)) return;
-		for (const event of events) {
-			process.stdout.write(`${JSON.stringify(event)}\n`);
-			cursor = numberField(event, "sequence") ?? cursor;
-		}
+	} catch (error) {
+		if (!(error instanceof Refused)) throw error;
+		process.exitCode = 1;
 	}
 }

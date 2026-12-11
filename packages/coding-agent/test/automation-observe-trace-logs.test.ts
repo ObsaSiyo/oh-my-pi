@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,11 +6,14 @@ import type { Model } from "@oh-my-pi/pi-ai";
 import { ObservationJournal } from "../src/automation/observation";
 import type { ApprovalOutcome, ObservationContext } from "../src/automation/observe-context";
 import { createTraceLogsObservation } from "../src/automation/observe-trace-logs";
+import { AgentRegistry } from "../src/registry/agent-registry";
 import type { AgentSession } from "../src/session/agent-session";
 import { RequestMonitor } from "../src/session/request-trace";
 
 const dirs: string[] = [];
+beforeEach(() => AgentRegistry.resetGlobalForTests());
 afterEach(() => {
+	AgentRegistry.resetGlobalForTests();
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -80,13 +83,25 @@ describe("trace logs observation", () => {
 		expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.endsWith(".trace.jsonl")) : []).toEqual([]);
 	});
 
+	it("refuses a cap too small to hold the capture's start and end records, before asking", async () => {
+		const { module, approvals } = setup();
+		for (const maxBytes of [1, 4095]) {
+			expect(await module.ops.trace_capture.handler({ action: "start", maxBytes })).toMatchObject({
+				ok: false,
+				error: "invalid_argument",
+			});
+		}
+		expect(approvals).toEqual([]);
+		expect(await module.ops.trace_capture.handler({ action: "start", maxBytes: 4096 })).toMatchObject({ ok: true });
+	});
+
 	it("stops capture at the size limit with capture_end", async () => {
 		const { module, requests, journal } = setup();
-		const started = await module.ops.trace_capture.handler({ action: "start", maxBytes: 200 });
+		const started = await module.ops.trace_capture.handler({ action: "start", maxBytes: 4096 });
 		expect(started).toMatchObject({ ok: true, value: { bodiesIncluded: true } });
 		const file = String((started as { value: { file: string } }).value.file);
 		expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-		requests.begin(model).end();
+		requests.begin(model).recordPayload({ messages: ["z".repeat(5000)] });
 		const lines = fs
 			.readFileSync(file, "utf8")
 			.trim()
@@ -145,5 +160,90 @@ describe("trace logs observation", () => {
 		expect(bodies[0].body).toContain("hello");
 		expect(bodies[0].body).not.toContain("sk-ant-api03-secret");
 		expect(bodies[1]).toMatchObject({ event: "content_block_delta", body: '{"text":"hi"}', truncated: false });
+	});
+
+	it("redacts credential response headers in captured traces", async () => {
+		const { module, requests } = setup();
+		const started = (await module.ops.trace_capture.handler({ action: "start" })) as { value: { file: string } };
+		const trace = requests.begin(model);
+		trace.instrument({}).onResponse?.({
+			status: 200,
+			headers: {
+				Authorization: "Bearer sk-ant-api03-header-secret",
+				"X-Api-Key": "plain-key-value",
+				Cookie: "session=abc123",
+				"Set-Cookie": "sid=def456",
+				"Request-Id": "req_1",
+			},
+		} as never);
+		trace.end();
+		await module.ops.trace_capture.handler({ action: "stop" });
+		const text = fs.readFileSync(started.value.file, "utf8");
+		for (const secret of ["header-secret", "plain-key-value", "abc123", "def456"]) expect(text).not.toContain(secret);
+		const records = text
+			.trim()
+			.split("\n")
+			.map(line => JSON.parse(line))
+			.filter(record => record.type === "response" || record.type === "request");
+		expect(records).toHaveLength(2);
+		for (const record of records) {
+			expect(record.headers).toMatchObject({
+				authorization: "[redacted]",
+				"x-api-key": "[redacted]",
+				"request-id": "req_1",
+			});
+			expect(record.headers.cookie).toBe("[redacted]");
+		}
+	});
+
+	// Swept over a range of caps so some leave room for the next body but not for capture_end.
+	it("holds the size cap across the session's and a subagent's bodies, ending the capture once", async () => {
+		for (let maxBytes = 4_096; maxBytes <= 5_096; maxBytes += 50) {
+			AgentRegistry.resetGlobalForTests();
+			const { module, requests, journal } = setup();
+			const subRequests = new RequestMonitor();
+			AgentRegistry.global().register({
+				id: "Sub",
+				displayName: "Sub",
+				kind: "sub",
+				parentId: "Main",
+				session: { requests: subRequests } as never,
+				sessionFile: undefined,
+				status: "running",
+				history: { rootSessionId: "s1", directCost: 0 },
+			} as never);
+			const started = (await module.ops.trace_capture.handler({ action: "start", maxBytes })) as {
+				value: { file: string };
+			};
+			const main = requests.begin(model);
+			const sub = subRequests.begin(model);
+			for (let i = 0; i < 20; i++) {
+				main.recordPayload({ messages: [`main ${i} ${"x".repeat(300)}`] });
+				sub.recordPayload({ messages: [`sub ${i} ${"y".repeat(300)}`] });
+			}
+			const text = fs.readFileSync(started.value.file, "utf8");
+			const records = text
+				.trim()
+				.split("\n")
+				.map(line => JSON.parse(line));
+			expect({ maxBytes, bytes: Buffer.byteLength(text) <= maxBytes }).toEqual({ maxBytes, bytes: true });
+			expect(records.filter(record => record.type === "capture_end")).toEqual([
+				expect.objectContaining({ reason: "size_limit" }),
+			]);
+			expect(records.at(-1)).toMatchObject({ type: "capture_end" });
+			const bodies = records.filter(record => record.type === "body");
+			expect(bodies.some(record => record.subagentId === "Sub")).toBe(true);
+			expect(bodies.some(record => record.subagentId === undefined)).toBe(true);
+			const polled = await journal.events(0, 50, 0);
+			if (polled.kind !== "events") throw new Error("journal expired");
+			expect(polled.events.filter(event => event.type === "trace_capture").map(event => event.data)).toEqual([
+				expect.objectContaining({ state: "started" }),
+				expect.objectContaining({ state: "stopped", reason: "size_limit" }),
+			]);
+			expect(await module.ops.trace_capture.handler({ action: "stop" })).toMatchObject({
+				ok: true,
+				value: { reason: "size_limit", bytes: Buffer.byteLength(text), alreadyStopped: true },
+			});
+		}
 	});
 });

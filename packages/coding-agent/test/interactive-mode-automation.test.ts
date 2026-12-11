@@ -81,4 +81,23 @@ describe("InteractiveMode automation endpoint", () => {
 		expect(await resumed).toMatchObject({ ok: false, error: "unavailable" });
 		expect(harness.mode.goalModeEnabled).toBe(false);
 	});
+
+	it("journals loop start, pause, resume and end as loop events", async () => {
+		const host = enableEndpoint();
+		const { mode } = harness;
+		await mode.handleLoopCommand("3");
+		mode.setLoopPrompt("repeat this");
+		mode.pauseLoop();
+		mode.setLoopPrompt("resume this");
+		mode.disableLoopMode();
+		const result = await host.controller.observe!.events.handler({ after: 0 });
+		if (!result.ok) throw new Error(result.message);
+		const events = (result.value as { events: { type: string; data: unknown }[] }).events;
+		expect(events.filter(event => event.type === "loop").map(event => event.data)).toEqual([
+			{ state: "started", remaining: 3 },
+			{ state: "paused", remaining: 3 },
+			{ state: "resumed", remaining: 3 },
+			{ state: "ended", reason: "stopped", message: "Loop mode disabled.", remaining: 3 },
+		]);
+	});
 });

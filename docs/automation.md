@@ -80,9 +80,16 @@ Every event has a `sequence`, a time, the `sessionId`, a `type`, `ids` and a bou
 | Subagents | `subagent_start`, `subagent_progress` (at most one per second per subagent), `subagent_end` |
 | Jobs, todos and messages | `job_start`, `job_end`, `todos`, `irc` |
 | Confirmations and stops | `approval_open`, `approval_end`, `cancel`, `trace_capture` |
+| Loop and goal | `loop` (`state` `started`, `paused`, `resumed` or `ended`; an ended loop has a `reason`: `stopped`, `limit`, `condition`, `condition_error`, `session_switched`, `failed` or `shutdown`, plus the message shown; `remaining` iterations or `deadlineMs` for a timed loop), `goal` (`state` is the goal's status: `active`, `paused`, `budget-limited`, `complete` or `dropped`, with `goalId`, the `objective` cut to 500 characters and, for a completed goal, `reason`) |
 | Session | `session_switched`, `interrupted` |
 
 Things that start and finish (runs, tools, subagents, jobs, confirmations) are tracked until they close. When the session switches, the host closes, or omp restarts after a crash, anything still open is reported as an `interrupted` event with `"uncertain": true`. Its outcome is unknown, never assumed.
+
+When the session switches (`/new`, resume, or an RPC `new_session`/`switch_session`/`fork`):
+
+- A running trace capture ends first, with reason `session_switched`, so the next session's requests never go into the old capture file.
+- Scheduled prompts belong to their session: `status` lists the new session's schedules, and the old session's run again when it is resumed.
+- An RPC `loop_start` loop ends with a `loop` event, reason `session_switched`. A TUI `/loop` keeps running in the new session (reset loops start a new session every iteration).
 
 The host keeps the last 5,000 events in memory. If your `--after` value is older than that, the reply is `{"expired": true, "sequence": N}`: read `status` again and continue from `N`. `--follow` does this for you and prints a `resync` line.
 
@@ -107,7 +114,7 @@ These need `--session` and do not ask for confirmation, because they only stop w
 - `cancel-subagent --id <id>` stops a subagent this session started. A tombstone is recorded so it is not revived when the session is restored. The reply's `message` (the subagent's stop outcome) is cut to 4,000 characters; when cut, the reply adds `messageTruncated: true` and the full `messageLength`.
 - `job-cancel --id <id>` cancels a background job.
 
-`trace-capture --capture start` writes to an owner-only file (`~/.omp/run/automation-journal/<session>.<startMs>-<n>.trace.jsonl`, a new file per capture): request summaries and response headers, plus every request payload as sent (the full prompt and history) and every streamed response frame. This covers the session and its subagents, including subagents running on worker threads (their bodies are forwarded to the main thread only while a capture runs). Each body record is redacted and cut to 64 KiB, with `truncated` and its full `length`. Starting a capture asks for confirmation, because the file holds your conversation; `--capture stop` does not. A capture ends at its size cap (8 MiB by default, at most 32 MiB) with reason `size_limit`; a later `--capture stop` returns that result with `alreadyStopped: true`.
+`trace-capture --capture start` writes to an owner-only file (`~/.omp/run/automation-journal/<session>.<startMs>-<n>.trace.jsonl`, a new file per capture): request summaries and response headers, plus every request payload as sent (the full prompt and history) and every streamed response frame. This covers the session and its subagents, including subagents running on worker threads (their bodies are forwarded to the main thread only while a capture runs). Each body record is redacted and cut to 64 KiB, with `truncated` and its full `length`. Starting a capture asks for confirmation, because the file holds your conversation; `--capture stop` does not. A capture ends at its size cap (`--max-bytes`: 8 MiB by default, from 4 KiB to 32 MiB) with reason `size_limit`; a later `--capture stop` returns that result with `alreadyStopped: true`.
 
 ### Safe retries
 

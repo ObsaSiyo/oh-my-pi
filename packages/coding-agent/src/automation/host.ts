@@ -7,6 +7,7 @@
  * Every decision is recorded in approvals. Mode-specific controls (loop, goal) and the way a
  * prompt is sent come from the host.
  */
+import type { LoopLimitRuntime } from "../modes/view-model/status-line/loop";
 import type { AgentSession } from "../session/agent-session";
 import { resolveScheduleWhen } from "../session/scheduled-prompts";
 import {
@@ -71,11 +72,28 @@ export interface AutomationHostKit {
 	status(): AutomationStatus;
 }
 
+/** Why a loop ended, as journalled in the `loop` event. */
+export type LoopEndReason =
+	| "stopped"
+	| "limit"
+	| "condition"
+	| "condition_error"
+	| "session_switched"
+	| "failed"
+	| "shutdown";
+
+/** One `/loop` (or RPC `loop_start`) state change, journalled as a `loop` event. */
+export type LoopChange =
+	| { state: "started" | "paused" | "resumed"; limit?: LoopLimitRuntime | null }
+	| { state: "ended"; reason: LoopEndReason; message?: string; limit?: LoopLimitRuntime | null };
+
 export interface AutomationHost {
 	readonly approvals: ApprovalRegistry;
 	readonly controller: AutomationHostController;
 	/** Record one extension/tool dialog in approvals while it is open; returns its resolver. */
 	observeDialog(kind: string, title: string, effect: string): (state: DialogOutcome) => void;
+	/** Journal a loop state change from the host's loop. */
+	loopChanged(change: LoopChange): void;
 	/** Withdraw the endpoint and detach every feed. */
 	stop(): void;
 }
@@ -267,6 +285,14 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 		observeDialog: (kind, title, effect) => {
 			const approvalId = approvals.open(kind, title, effect, 0);
 			return state => approvals.resolve(approvalId, state);
+		},
+		loopChanged: change => {
+			const { limit, ...rest } = change;
+			journal.emit("loop", {
+				...rest,
+				...(limit?.kind === "iterations" ? { remaining: limit.remaining } : {}),
+				...(limit?.kind === "duration" ? { deadlineMs: limit.deadlineMs } : {}),
+			});
 		},
 		stop,
 	};

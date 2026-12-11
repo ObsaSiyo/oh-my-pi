@@ -49,4 +49,42 @@ describe("RPC loop replay", () => {
 		expect(evaluations()).toBe(1);
 		expect(dispatched).toEqual([loop]);
 	});
+
+	it("ends the loop with the reason it ended for", async () => {
+		const run = async (overrides: {
+			sessionId?: string;
+			shuttingDown?: boolean;
+			verdict?: LoopConditionVerdict;
+			iterations?: number;
+		}) => {
+			const loop: RpcLoop = {
+				prompt: "work",
+				limit: createLoopLimitRuntime({ kind: "iterations", iterations: overrides.iterations ?? 5 })!,
+				sessionId: "s1",
+				condition: overrides.verdict ? { command: "true", until: false } : undefined,
+			};
+			let current: RpcLoop | undefined = loop;
+			const reasons: string[] = [];
+			const replay = createRpcLoopReplay({
+				current: () => current,
+				end: (ended, reason) => {
+					reasons.push(reason);
+					if (current === ended) current = undefined;
+				},
+				session: { isStreaming: false, sessionId: overrides.sessionId ?? "s1", waitForIdle: async () => {} },
+				isShuttingDown: () => overrides.shuttingDown ?? false,
+				evaluateCondition: async () => overrides.verdict ?? { kind: "continue" },
+				notice: () => {},
+				dispatch: async () => {},
+			});
+			await replay(loop);
+			return reasons;
+		};
+		expect(await run({ sessionId: "s2" })).toEqual(["session_switched"]);
+		expect(await run({ shuttingDown: true })).toEqual(["shutdown"]);
+		expect(await run({ iterations: 0 })).toEqual(["limit"]);
+		expect(await run({ verdict: { kind: "halt", message: "done" } })).toEqual(["condition"]);
+		expect(await run({ verdict: { kind: "error", message: "broken" } })).toEqual(["condition_error"]);
+		expect(await run({ verdict: { kind: "aborted" } })).toEqual(["stopped"]);
+	});
 });

@@ -21,6 +21,8 @@ import { redactPayload } from "./redact";
 
 const DEFAULT_CAPTURE_BYTES = 8 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
+/** Smallest cap: always room for the `capture_start` and `capture_end` records. */
+const MIN_CAPTURE_BYTES = 4 * 1024;
 const MAX_LOG_LINES = 500;
 const DEFAULT_LOG_LINES = 100;
 const MAX_LOG_LINE = 2000;
@@ -30,6 +32,10 @@ const MAX_TRACE_RETRIES = 20;
 /** Longest request payload or response frame one capture record keeps. */
 const MAX_BODY_CHARS = 64 * 1024;
 const LEVEL_RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+/** Room kept for the longest `capture_end` record, so the file with it stays within the cap. */
+const CAPTURE_END_RESERVE = Buffer.byteLength(
+	`${JSON.stringify({ type: "capture_end", at: Number.MAX_SAFE_INTEGER, reason: "session_shutdown" satisfies CaptureEndReason })}\n`,
+);
 
 export interface TraceLogsOptions {
 	/** Current log file (tests); defaults to the logger's. */
@@ -38,7 +44,7 @@ export interface TraceLogsOptions {
 	captureDir?: string;
 }
 
-type CaptureEndReason = "user" | "size_limit" | "session_shutdown";
+type CaptureEndReason = "user" | "size_limit" | "session_shutdown" | "session_switched";
 
 interface Capture {
 	file: string;
@@ -112,7 +118,7 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		if (!active) return;
 		const line = `${JSON.stringify(record)}\n`;
 		const size = Buffer.byteLength(line);
-		if (active.bytes + size > active.maxBytes) {
+		if (active.bytes + size + CAPTURE_END_RESERVE > active.maxBytes) {
 			stopCapture("size_limit");
 			return;
 		}
@@ -249,8 +255,8 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 					}
 					if (args.action !== "start") return invalid('action must be "start" or "stop"');
 					const maxBytes = args.maxBytes === undefined ? DEFAULT_CAPTURE_BYTES : Number(args.maxBytes);
-					if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_CAPTURE_BYTES) {
-						return invalid(`maxBytes must be an integer in 1..${MAX_CAPTURE_BYTES}`);
+					if (!Number.isInteger(maxBytes) || maxBytes < MIN_CAPTURE_BYTES || maxBytes > MAX_CAPTURE_BYTES) {
+						return invalid(`maxBytes must be an integer in ${MIN_CAPTURE_BYTES}..${MAX_CAPTURE_BYTES}`);
 					}
 					if (capture) return { ok: false, error: "busy", message: "a trace capture is already running" };
 					const outcome = await ctx.approve(
@@ -334,8 +340,13 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		status: () => ({
 			traceCapture: capture ? { file: capture.file, bytes: capture.bytes, maxBytes: capture.maxBytes } : null,
 		}),
-		attach: () => () => {
-			stopCapture("session_shutdown");
+		attach: () => {
+			// A capture records one session into its file: the next session's requests do not belong there.
+			const offSwitch = ctx.journal.onSessionSwitch(() => void stopCapture("session_switched"));
+			return () => {
+				offSwitch();
+				stopCapture("session_shutdown");
+			};
 		},
 	};
 }

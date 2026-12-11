@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -107,5 +107,30 @@ describe("automation host confirmation", () => {
 			false,
 		);
 		expect(await host.controller.queuePrompt("one")).toMatchObject({ ok: false, error: "unavailable" });
+	});
+
+	it("records an unanswered confirmation as timeout and refuses it at exactly two minutes", async () => {
+		vi.useFakeTimers();
+		try {
+			let confirmSignal: AbortSignal | undefined;
+			const { host, sent } = startHost((_title, signal) => {
+				const { promise, resolve } = Promise.withResolvers<boolean>();
+				confirmSignal = signal;
+				signal.addEventListener("abort", () => resolve(false), { once: true });
+				return promise;
+			});
+			const result = host.controller.queuePrompt("one");
+			for (let i = 0; i < 5; i++) await Promise.resolve();
+			expect(confirmSignal).toBeDefined();
+			vi.advanceTimersByTime(119_999);
+			expect(confirmSignal?.aborted).toBe(false);
+			vi.advanceTimersByTime(1);
+			expect(confirmSignal?.aborted).toBe(true);
+			expect(await result).toMatchObject({ ok: false, error: "denied" });
+			expect(sent).toEqual([]);
+			expect(host.approvals.list()).toEqual([expect.objectContaining({ kind: "queue_prompt", state: "timeout" })]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -2,6 +2,7 @@
  * Replay of RPC's `loop_start` prompt after each idle `agent_end`: wait for idle, run the
  * `while`/`until` condition, consume one iteration of the budget, then send the next prompt.
  */
+import type { LoopEndReason } from "../../automation/host";
 import type { LoopConditionVerdict } from "../loop-condition";
 import { consumeLoopLimitIteration, isLoopDurationExpired, isLoopLimitExhausted } from "../loop-limit";
 import type { LoopConditionConfig, LoopLimitRuntime } from "../view-model/status-line/loop";
@@ -23,8 +24,8 @@ export interface RpcLoop {
 export interface RpcLoopReplayDeps {
 	/** The active loop, if any. */
 	current(): RpcLoop | undefined;
-	/** End `loop` if it is still the active one. */
-	end(loop: RpcLoop): void;
+	/** End `loop` if it is still the active one, saying why. */
+	end(loop: RpcLoop, reason: LoopEndReason): void;
 	session: { readonly isStreaming: boolean; readonly sessionId: string; waitForIdle(): Promise<void> };
 	isShuttingDown(): boolean;
 	evaluateCondition(condition: LoopConditionConfig, signal: AbortSignal): Promise<LoopConditionVerdict>;
@@ -43,12 +44,12 @@ export function createRpcLoopReplay(deps: RpcLoopReplayDeps): (loop: RpcLoop) =>
 		await session.waitForIdle();
 		if (deps.current() !== loop) return false;
 		if (deps.isShuttingDown() || session.sessionId !== loop.sessionId) {
-			deps.end(loop);
+			deps.end(loop, deps.isShuttingDown() ? "shutdown" : "session_switched");
 			return false;
 		}
 		// An exhausted budget ends the loop before the condition command runs one last time for nothing.
 		if (isLoopLimitExhausted(loop.limit) || isLoopDurationExpired(loop.limit)) {
-			deps.end(loop);
+			deps.end(loop, "limit");
 			return false;
 		}
 		// Same gate as the TUI `/loop`: before the budget consume, so a halt never burns an iteration.
@@ -60,7 +61,10 @@ export function createRpcLoopReplay(deps: RpcLoopReplayDeps): (loop: RpcLoop) =>
 			});
 			if (deps.current() !== loop || deps.isShuttingDown()) return false;
 			if (verdict.kind !== "continue") {
-				deps.end(loop);
+				deps.end(
+					loop,
+					verdict.kind === "halt" ? "condition" : verdict.kind === "error" ? "condition_error" : "stopped",
+				);
 				if (verdict.kind !== "aborted") deps.notice(verdict.kind === "error" ? "error" : "info", verdict.message);
 				return false;
 			}
@@ -68,7 +72,7 @@ export function createRpcLoopReplay(deps: RpcLoopReplayDeps): (loop: RpcLoop) =>
 			if (session.isStreaming) return false;
 		}
 		if (!consumeLoopLimitIteration(loop.limit)) {
-			deps.end(loop);
+			deps.end(loop, "limit");
 			return false;
 		}
 		return true;

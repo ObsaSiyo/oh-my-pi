@@ -12,6 +12,7 @@ import type { ObservationContext, ObservationModule } from "./observe-context";
 const MAX_ARGS = 2_000;
 const MAX_OUTPUT = 8_000;
 const MAX_MESSAGE = 4_000;
+const MAX_OBJECTIVE = 500;
 const MAX_QUEUE_ITEMS = 50;
 const MAX_QUEUE_TEXT = 500;
 
@@ -95,6 +96,8 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 		if (runId && (journal.sessionId !== runSessionId || !journal.openKeys().includes(`run:${runId}`))) clearRun();
 	};
 
+	/** Last journalled goal state; usage accounting re-emits `goal_updated` without a state change. */
+	let goalKey: string | undefined;
 	const onEvent = (event: AgentSessionEvent): void => {
 		// A run the journal already closed as interrupted must not be closed again by its late end.
 		if (event.type === "agent_start" || event.type === "agent_end") dropStale();
@@ -268,6 +271,24 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 			case "model_changed": {
 				const model = ctx.session().model;
 				journal.emit("model_change", { provider: model?.provider, model: model?.id }, ids);
+				return;
+			}
+			case "goal_updated": {
+				const goal = event.goal;
+				const key = goal ? `${goal.id}:${goal.status}` : undefined;
+				if (key === goalKey) return;
+				goalKey = key;
+				journal.emit(
+					"goal",
+					goal
+						? {
+								state: goal.status,
+								goalId: goal.id,
+								objective: bounded(goal.objective, MAX_OBJECTIVE),
+								reason: event.state?.reason,
+							}
+						: { state: "cleared" },
+				);
 				return;
 			}
 		}

@@ -127,7 +127,7 @@ import {
 } from "../session/agent-session-handle";
 import { type AiuTotals, sessionAiu } from "../session/aiu-billing";
 import { formatScheduledStatus, scheduledStatusRefreshMs } from "../session/scheduled-prompts";
-import { type AutomationHost, startAutomationHost } from "../automation/host";
+import { type AutomationHost, type LoopEndReason, startAutomationHost } from "../automation/host";
 import type { DialogKind as HookDialogKind, DialogState as HookDialogState } from "../extensibility/hook-events";
 import type { DialogOutcome } from "../automation/observe-control";
 import { cfgAutomationLocalEndpoint } from "../automation/settings";
@@ -3011,7 +3011,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			return;
 		}
 		if (isLoopDurationExpired(this.loopLimit)) {
-			this.disableLoopMode("Loop time limit reached. Loop mode disabled.");
+			this.disableLoopMode("Loop time limit reached. Loop mode disabled.", "limit");
 			return;
 		}
 		if (this.#isLoopIterationBlocked()) {
@@ -3041,9 +3041,10 @@ export class InteractiveMode implements InteractiveModeContext {
 			action === "reset" && (this.vibeModeEnabled || this.#vibeModeEntry !== undefined);
 		const vibeResetMessage = "Exit vibe mode before using reset loops. Loop mode disabled.";
 		if (this.#isAutoSubmitBlocked()) return defer();
-		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage);
+		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage, "failed");
 		// An exhausted budget ends the loop before the condition command runs one last time for nothing.
-		if (isLoopLimitExhausted(this.loopLimit)) return this.disableLoopMode("Loop limit reached. Loop mode disabled.");
+		if (isLoopLimitExhausted(this.loopLimit))
+			return this.disableLoopMode("Loop limit reached. Loop mode disabled.", "limit");
 		// A draft holds the iteration but never outlives the budget.
 		if (this.#composerHasDraft()) return defer();
 		// The gate precedes the budget consume (a halt never burns an iteration) and follows the blocked check.
@@ -3054,10 +3055,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		}
 		// The gate awaited a child process: a turn or /vibe may have started meanwhile.
 		if (this.#isLoopIterationBlocked()) return defer();
-		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage);
+		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage, "failed");
 
 		if (!consumeLoopLimitIteration(this.loopLimit)) {
-			this.disableLoopMode("Loop limit reached. Loop mode disabled.");
+			this.disableLoopMode("Loop limit reached. Loop mode disabled.", "limit");
 			return;
 		}
 		this.#syncLoopModeStatus();
@@ -3106,7 +3107,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (!this.loopModeEnabled || this.loopPrompt !== prompt || !this.onInputCallback) return false;
 		if (verdict.kind === "continue") return true;
 		if (verdict.kind === "aborted") return false;
-		this.disableLoopMode(verdict.message);
+		this.disableLoopMode(verdict.message, verdict.kind === "halt" ? "condition" : "condition_error");
 		return false;
 	}
 
@@ -3133,8 +3134,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#notifyModeChanged();
 	}
 
-	disableLoopMode(message = "Loop mode disabled."): void {
+	disableLoopMode(message = "Loop mode disabled.", reason: LoopEndReason = "stopped"): void {
 		const wasEnabled = this.loopModeEnabled;
+		const limit = this.loopLimit;
 		this.loopModeEnabled = false;
 		this.loopModePaused = false;
 		this.loopPrompt = undefined;
@@ -3143,16 +3145,20 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#cancelLoopAutoSubmit();
 		this.#abortLoopCondition();
 		this.#syncLoopModeStatus();
-		if (wasEnabled) this.showStatus(message);
+		if (!wasEnabled) return;
+		this.showStatus(message);
+		this.#automationHost?.loopChanged({ state: "ended", reason, message, limit });
 	}
 
 	setLoopPrompt(prompt: string): void {
 		if (!this.loopModeEnabled) return;
 		// A manual submit supersedes the pending gate, which was checking the previous iteration.
 		this.#abortLoopCondition();
+		const wasPaused = this.loopModePaused;
 		this.loopPrompt = prompt;
 		this.loopModePaused = false;
 		this.#syncLoopModeStatus();
+		if (wasPaused) this.#automationHost?.loopChanged({ state: "resumed", limit: this.loopLimit });
 	}
 
 	/** Arm the next auto-resubmit for a submission that never reached {@link getUserInput} (inline `/skill:`). */
@@ -3162,11 +3168,13 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	/** Pause without exiting: the next submitted prompt becomes the loop prompt and resumes iteration. */
 	pauseLoop(): void {
+		const wasRunning = this.loopModeEnabled && !this.loopModePaused;
 		this.loopPrompt = undefined;
 		this.loopModePaused = true;
 		this.#cancelLoopAutoSubmit();
 		this.#abortLoopCondition();
 		this.#syncLoopModeStatus();
+		if (wasRunning) this.#automationHost?.loopChanged({ state: "paused", limit: this.loopLimit });
 	}
 
 	async handleLoopCommand(args = ""): Promise<string | undefined> {
@@ -3202,6 +3210,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.loopLimit = createLoopLimitRuntime(limit);
 		this.loopCondition = condition;
 		this.#syncLoopModeStatus();
+		this.#automationHost?.loopChanged({ state: "started", limit: this.loopLimit });
 		const limitSuffix = limit ? ` Limited to ${describeLoopLimit(limit)}.` : "";
 		const remainingSuffix = this.loopLimit ? ` ${describeLoopLimitRuntime(this.loopLimit)}.` : "";
 		const conditionSuffix = condition ? ` Continuing ${describeLoopCondition(condition)}.` : "";

@@ -96,6 +96,7 @@ export class ObservationJournal {
 	readonly #ring: ObservationEvent[] = [];
 	readonly #open = new Map<string, ObservationEvent>();
 	readonly #waiters = new Set<Waiter>();
+	readonly #switchListeners = new Set<() => void>();
 	readonly #dir: string | null;
 	readonly #ringSize: number;
 	readonly #maxJournalBytes: number;
@@ -186,12 +187,22 @@ export class ObservationJournal {
 	}
 
 	/**
+	 * Run `listener` when the host switches session, before the old session's open work is closed:
+	 * a source that knows how its own work ends can close it first instead of leaving it uncertain.
+	 */
+	onSessionSwitch(listener: () => void): () => void {
+		this.#switchListeners.add(listener);
+		return () => this.#switchListeners.delete(listener);
+	}
+
+	/**
 	 * The host now shows another session: close what the old one left open as interrupted,
 	 * announce the switch, and journal into the new session's file.
 	 */
 	switchSession(sessionId: string): void {
 		if (sessionId === this.#sessionId) return;
 		const previous = this.#sessionId;
+		for (const listener of this.#switchListeners) listener();
 		this.#closeOpen("session_switched");
 		this.#sessionId = sessionId;
 		this.#openFile(sessionId);

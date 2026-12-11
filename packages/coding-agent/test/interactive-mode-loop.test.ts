@@ -237,6 +237,25 @@ describe("InteractiveMode loop auto-submit", () => {
 			expect(showStatus).toHaveBeenCalledWith(message);
 			expect(observed).toEqual(limit);
 		});
+		it.each([
+			["halt", "condition"],
+			["error", "condition_error"],
+		] as const)("reports a %s verdict to the automation journal as reason %s", async (kind, reason) => {
+			const changes: unknown[] = [];
+			vi.spyOn(automationHost, "startAutomationHost").mockImplementation(
+				() =>
+					({
+						stop: () => {},
+						loopChanged: (change: unknown) => changes.push(change),
+					}) as unknown as automationHost.AutomationHost,
+			);
+			mode.setAutomationEndpointEnabled(true);
+			stubCondition({ kind, message: "verdict" });
+			armLoop("fix the tests");
+			await tick();
+			mode.setAutomationEndpointEnabled(false);
+			expect(changes).toEqual([expect.objectContaining({ state: "ended", reason, message: "verdict" })]);
+		});
 		// `omp automation loop-stop` lands while the condition command still runs.
 		it("kills an in-flight condition on an automation stopLoop and submits nothing after", async () => {
 			const { pending, aborted } = inFlightCondition();
@@ -247,7 +266,7 @@ describe("InteractiveMode loop auto-submit", () => {
 					refusal: () => ({ ok: false, error: "denied", message: "" }),
 					status: () => ({ loop: adapter.loop() }) as AutomationStatus,
 				}).stopLoop;
-				return { stop: () => {} } as unknown as automationHost.AutomationHost;
+				return { stop: () => {}, loopChanged: () => {} } as unknown as automationHost.AutomationHost;
 			});
 			mode.setAutomationEndpointEnabled(true);
 			const resolved = armLoop("keep going");
