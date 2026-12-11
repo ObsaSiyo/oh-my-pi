@@ -5,6 +5,17 @@ export type BotId = string;
 
 export type BotState = "idle" | "running" | "waiting_approval" | "paused" | "failed";
 
+/** `full`: runs never stop to ask the owner (auto-review); `supervised`: decisions go to the inbox. */
+export type BotAutonomy = "full" | "supervised";
+
+/** Who decided an approval a fully autonomous bot answered itself (no inbox item). */
+export const AUTO_REVIEW = "auto-review";
+
+/** A bot's autonomy; records written before the field existed are `full`. */
+export function botAutonomy(bot: Pick<BotRecord, "autonomy">): BotAutonomy {
+	return bot.autonomy ?? "full";
+}
+
 export interface BotRecord {
 	id: BotId;
 	/** Unique per user, `[a-z0-9-]{1,40}`. */
@@ -23,7 +34,11 @@ export interface BotRecord {
 	workflowId?: string;
 	/** Current session; updated on /new. */
 	sessionFile?: string;
+	/** Absent on records that predate it: `full`. */
+	autonomy?: BotAutonomy;
 	state: BotState;
+	/** Why the bot is paused, when the supervisor paused it (budget stop). */
+	pausedReason?: string;
 	createdAt: number;
 	updatedAt: number;
 	revision: number;
@@ -65,6 +80,8 @@ export interface RoutineRecord {
 	enabled: boolean;
 	approvedAt?: number;
 	approvalId?: string;
+	/** Who approved a routine created without an inbox item: `owner` (CLI) or `auto-review` (a bot). */
+	approvedBy?: string;
 }
 
 export interface InboxItem {
@@ -96,6 +113,7 @@ export type BotEventType =
 	| "takeover"
 	| "handback"
 	| "budget_pause"
+	| "budget_stop"
 	| "supervisor_start"
 	| "interrupted";
 

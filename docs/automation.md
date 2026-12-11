@@ -158,7 +158,7 @@ Requests that cannot be routed to a host, or that hit an ambiguous one, fail in 
 
 # Bots (unattended automation)
 
-A bot is a named agent that outlives any terminal. It has a role, a working directory (usually its own git worktree), memory, versioned artifacts, a session it resumes on every run, and a queue of wakes that start those runs. A local supervisor delivers the wakes while you are away; anything risky waits in an inbox for you to approve.
+A bot is a named agent that outlives any terminal. It has a role, a working directory (usually its own git worktree), memory, versioned artifacts, a session it resumes on every run, and a queue of wakes that start those runs. A local supervisor delivers the wakes while you are away; by default a bot has full autonomy and decides on its own within the budget you gave it; a `supervised` bot instead leaves anything risky in an inbox for you to approve.
 
 Everything lives on your machine under `~/.omp/bots`. Nothing is sent anywhere unless you turn on the HTTP adapter, and even that listens on `127.0.0.1` only.
 
@@ -185,12 +185,24 @@ omp automation bot-rm pr-reviewer --yes
 | `--thinking <t>` | Thinking level |
 | `--tools a,b` | Tool allowlist |
 | `--workflow <id>` | Link a workflow budget envelope (see [Budgets](#budgets)) |
+| `--autonomy full\|supervised` | Who decides during runs (default `full`; see [Autonomy](#autonomy)) |
+| `--budget <usd>` | Create a USD workflow envelope (id `bot-<name>`, or `--workflow <id>`), approved by you at creation, and link it |
 
 Names are 1–40 characters of `a-z`, `0-9` and `-`. Roles are at most 8 KiB. Commands accept a bot's name or its id.
 
-`bot-show` prints the record (state, role, repo, model, workflow, session file) plus memory and artifact counts. A bot's state is one of `idle`, `running`, `waiting_approval`, `paused` or `failed`.
+`bot-set <name> [--autonomy full|supervised] [--role <t>] [--model <m>] [--workflow <id>]` changes those fields of an existing bot.
+
+`bot-show` prints the record (state, autonomy, role, repo, model, workflow, session file) plus memory and artifact counts. A bot's state is one of `idle`, `running`, `waiting_approval`, `paused` or `failed`.
 
 `bot-rm` refuses without `--yes`. It deletes the bot's records and, for a `--repo` bot, removes its worktree.
+
+### Autonomy
+
+A bot's `autonomy` is `full` (the default; bots created before the field existed are full) or `supervised`.
+
+Every supervisor run appends an unattended directive to the child's system prompt (`--append-system-prompt`, which replaces any discovered `APPEND_SYSTEM.md` for that run), followed by the bot's memory. It tells the agent it runs unattended as that bot; that you granted it authority at creation for its role within the linked budget envelope; that this envelope **is** the budget decision rules such as `AGENTS.md` ask for, so it proceeds without asking; that it never ends a run to ask you, but picks the conservative or standard option, records the decision and its rationale in a memory note and in the final summary, and continues; and that it stops only when done, blocked by its tools, or refused by the budget gate.
+
+With `full` autonomy, the supervisor answers the child's UI requests itself (auto-review): a confirm is answered yes; a select takes the recommended option (the initial selection, or the option containing "recommended"), else the first; an ask takes the recommended option of each question, else the first. Each decision is journaled as `approval_end` with `by: "auto-review"` and `auto: true`; no inbox item is created. With `supervised`, these go to the [inbox](#inbox) as before.
 
 ### Memory
 
@@ -242,7 +254,7 @@ omp automation wakes reviewer --all
 
 ### Routines
 
-A routine creates wakes on a schedule or on an event. Every routine needs your approval before it exists.
+A routine creates wakes on a schedule or on an event. Under `full` autonomy `routine-add` creates the routine directly, without `--approval`; the routine records `approvedBy`: `owner` when you run the command, `auto-review` when a bot runs it (`OMP_BOT_ID` set). A `supervised` bot's routines need your approval before they exist:
 
 ```
 omp automation routine-add reviewer triage --prompt 'triage new issues' --every 15m
@@ -292,7 +304,7 @@ A bot's long-running goal (its objective, status, budget used and last checkpoin
 
 ### The supervisor
 
-Wakes are delivered only while a supervisor runs. It takes due wakes and, per bot, starts `omp --mode rpc` in the bot's workspace resuming its session with the automation endpoint on, then delivers each wake through that endpoint as a queued prompt keyed by the wake's request id, so a retry never runs it twice. Confirmations the run asks for are answered from the bot's inbox. One run per bot at a time, at most 2 runs overall; an idle child is closed after 5 minutes.
+Wakes are delivered only while a supervisor runs. It takes due wakes and, per bot, starts `omp --mode rpc` in the bot's workspace resuming its session with the automation endpoint on, then delivers each wake through that endpoint as a queued prompt keyed by the wake's request id, so a retry never runs it twice. Confirmations the run asks for are answered by auto-review (full autonomy) or from the bot's inbox (supervised). One run per bot at a time, at most 2 runs overall; an idle child is closed after 5 minutes.
 
 ```
 omp automation serve                 # foreground, until Ctrl-C
@@ -338,7 +350,7 @@ omp automation deny <itemId>
 
 ### Budgets
 
-Link a bot to a workflow budget envelope with `omp automation bot-create … --workflow <id>` (see [Workflow budgets](budgets.md)). Before each run the supervisor checks the envelope. If admission refuses the run, the bot is set to `paused`, its journal records `budget_pause`, and a `budget` inbox item asks to raise the envelope (by default to double the current ceiling) and resume. Approving it raises the envelope and resumes the bot.
+Link a bot to a workflow budget envelope with `omp automation bot-create … --workflow <id>` (see [Workflow budgets](budgets.md)). Before each run the supervisor checks the envelope. If admission refuses the run, no run starts. Under `full` autonomy the bot is set to `paused` with a `pausedReason`, its journal records `budget_stop` (`workflowId`, `reason`), and no inbox item is created; raise the envelope and run `omp automation handback <bot>` to resume (this clears the reason). A `supervised` bot is set to `paused`, its journal records `budget_pause`, and a `budget` inbox item asks to raise the envelope (by default to double the current ceiling) and resume. Approving it raises the envelope and resumes the bot.
 
 ### Working together
 
@@ -360,7 +372,7 @@ omp automation events --bot reviewer
 omp automation events --follow --bot reviewer
 ```
 
-`bots` lists each bot with its state, next wake, budget and last result. `events --bot` reads the running bot's session journal, the same [events](#events) any session publishes; bot-level events (`wake_due`, `wake_delivered`, `wake_missed`, `run_start`, `run_end`, `takeover`, `handback`, `handoff_in`, `handoff_out`, `memory_write`, `artifact`, `budget_pause`, `interrupted`, `approval_open`, `approval_end`) appear there with `botId` in their ids. A bot that is not running has no live session; use `audit` for its history.
+`bots` lists each bot with its state, next wake, budget and last result. `events --bot` reads the running bot's session journal, the same [events](#events) any session publishes; bot-level events (`wake_due`, `wake_delivered`, `wake_missed`, `run_start`, `run_end`, `takeover`, `handback`, `handoff_in`, `handoff_out`, `memory_write`, `artifact`, `budget_pause`, `budget_stop`, `interrupted`, `approval_open`, `approval_end`) appear there with `botId` in their ids. A bot that is not running has no live session; use `audit` for its history.
 
 ### HTTP adapter
 

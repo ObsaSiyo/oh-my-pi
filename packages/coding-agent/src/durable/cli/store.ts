@@ -1,10 +1,11 @@
 /**
- * `omp automation` record actions: bot-create, bot-show, bot-rm, bot-rename, memory, artifacts.
+ * `omp automation` record actions: bot-create, bot-set, bot-show, bot-rm, bot-rename, memory, artifacts.
  */
+import { BUDGET_CREATE_KIND, createEnvelope } from "../../budget/decisions";
 import { listArtifacts, readArtifact } from "../artifacts";
 import { deleteMemory, editMemory, listMemory, type MemoryKind, memoryContext, writeMemory } from "../memory";
-import { openBotStore } from "../store";
-import type { BotAction, BotFlags, BotRecord } from "../types";
+import { type BotPatch, botBudgetsDir, openBotStore } from "../store";
+import { type BotAction, type BotAutonomy, type BotFlags, type BotRecord, botAutonomy } from "../types";
 import { gitWorktreeAdapter } from "../workspace";
 
 const str = (flags: BotFlags, key: string): string | undefined =>
@@ -25,6 +26,34 @@ async function resolve(name: string | undefined): Promise<BotRecord | number> {
 	return bot ?? fail(`Unknown bot: ${name}`);
 }
 
+function autonomyFlag(flags: BotFlags): BotAutonomy | undefined | string {
+	const value = str(flags, "autonomy");
+	if (value === undefined || value === "full" || value === "supervised") return value;
+	return `Invalid --autonomy: ${value} (use full or supervised)`;
+}
+
+/**
+ * Create the bot's workflow envelope (`usd` ceiling), approved by the owner creating the bot: the
+ * approval is the CLI invocation itself, spent once for this creation.
+ */
+async function createBotEnvelope(bot: BotRecord, workflowId: string, ceiling: number): Promise<void> {
+	const approvalId = `bot-create:${bot.id}`;
+	let spent = false;
+	await createEnvelope(
+		{ workflowId, owner: "owner", scope: "workflow", unit: "usd", ceiling },
+		{ approvalId },
+		{
+			consume: (id, kind) => {
+				if (spent || id !== approvalId || kind !== BUDGET_CREATE_KIND) return false;
+				spent = true;
+				return true;
+			},
+		},
+		{ linkWorkflow: () => {} },
+		botBudgetsDir(),
+	);
+}
+
 function describeBot(b: BotRecord): string {
 	return `${b.name.padEnd(20)} ${b.state.padEnd(16)} ${b.id}  ${b.cwd}`;
 }
@@ -32,12 +61,18 @@ function describeBot(b: BotRecord): string {
 export const actions: Record<string, BotAction> = {
 	"bot-create": {
 		summary:
-			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id]",
+			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id] [--budget <usd>] [--autonomy full|supervised]",
 		async run(args, flags) {
 			const [name] = args;
 			const role = str(flags, "role");
 			if (!name || role === undefined)
 				return fail("Usage: omp automation bot-create <name> --role <text> [--repo <path>]", 2);
+			const autonomy = autonomyFlag(flags);
+			if (autonomy !== undefined && autonomy !== "full" && autonomy !== "supervised") return fail(autonomy, 2);
+			const budgetFlag = str(flags, "budget");
+			const budget = budgetFlag === undefined ? undefined : Number(budgetFlag);
+			if (budget !== undefined && !(Number.isFinite(budget) && budget > 0))
+				return fail(`Invalid --budget: ${budgetFlag} (a positive USD amount)`, 2);
 			const repo = str(flags, "repo");
 			const store = openBotStore();
 			let bot: BotRecord;
@@ -53,7 +88,8 @@ export const actions: Record<string, BotAction> = {
 						?.split(",")
 						.map(t => t.trim())
 						.filter(Boolean),
-					workflowId: str(flags, "workflow"),
+					workflowId: str(flags, "workflow") ?? (budget !== undefined ? `bot-${name}` : undefined),
+					autonomy,
 				});
 			} catch (err) {
 				return fail(err instanceof Error ? err.message : String(err));
@@ -72,8 +108,47 @@ export const actions: Record<string, BotAction> = {
 					return fail(`Could not create the worktree: ${err instanceof Error ? err.message : String(err)}`);
 				}
 			}
+			if (budget !== undefined && bot.workflowId) {
+				try {
+					await createBotEnvelope(bot, bot.workflowId, budget);
+				} catch (err) {
+					if (bot.repo) await gitWorktreeAdapter.remove({ cwd: bot.cwd, repo: bot.repo });
+					await store.remove(bot.id);
+					return fail(`Could not create the budget: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			}
 			emit(flags, bot, `Created ${bot.name} (${bot.id}) in ${bot.cwd}`);
 			return 0;
+		},
+	},
+	"bot-set": {
+		summary:
+			"Change a bot's settings: omp automation bot-set <name> [--autonomy full|supervised] [--role text] [--model m] [--workflow id]",
+		async run(args, flags) {
+			const bot = await resolve(args[0]);
+			if (typeof bot === "number") return bot;
+			const autonomy = autonomyFlag(flags);
+			if (autonomy !== undefined && autonomy !== "full" && autonomy !== "supervised") return fail(autonomy, 2);
+			const patch: BotPatch = {};
+			if (autonomy !== undefined) patch.autonomy = autonomy;
+			for (const key of ["role", "model", "workflow"] as const) {
+				const value = str(flags, key);
+				if (value === undefined) continue;
+				if (key === "workflow") patch.workflowId = value;
+				else patch[key] = value;
+			}
+			if (Object.keys(patch).length === 0)
+				return fail(
+					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--workflow id]",
+					2,
+				);
+			try {
+				const next = await openBotStore().update(bot.id, patch, bot.revision);
+				emit(flags, next, `Updated ${next.name}: ${Object.keys(patch).join(", ")}`);
+				return 0;
+			} catch (err) {
+				return fail(err instanceof Error ? err.message : String(err));
+			}
 		},
 	},
 	"bot-show": {
@@ -86,6 +161,8 @@ export const actions: Record<string, BotAction> = {
 			const human = [
 				describeBot(bot),
 				`role: ${bot.role}`,
+				`autonomy: ${botAutonomy(bot)}`,
+				bot.pausedReason ? `paused: ${bot.pausedReason}` : undefined,
 				bot.repo ? `repo: ${bot.repo}` : undefined,
 				bot.model ? `model: ${bot.model}` : undefined,
 				bot.workflowId ? `workflow: ${bot.workflowId}` : undefined,

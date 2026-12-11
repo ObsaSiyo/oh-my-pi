@@ -232,7 +232,16 @@ export class RoutineStore {
 		throw new Error(`Unknown routine: ${idOrName}`);
 	}
 
-	async createRoutine(botId: BotId, input: RoutineInput, approvalId: string): Promise<RoutineRecord> {
+	/**
+	 * `approval`: an approved inbox item id, or `{ decidedBy }` for a decision that needs no item
+	 * (the owner at the CLI, or a fully autonomous bot's auto-review).
+	 */
+	async createRoutine(
+		botId: BotId,
+		input: RoutineInput,
+		approval: string | { decidedBy: string },
+	): Promise<RoutineRecord> {
+		const approvalId = typeof approval === "string" ? approval : undefined;
 		if (input.schedule.kind === "cron") parseCron(input.schedule.expr);
 		if (input.schedule.kind === "interval" && !(input.schedule.everyMs >= MINUTE)) {
 			throw new Error("Interval must be at least one minute");
@@ -240,8 +249,9 @@ export class RoutineStore {
 		const data = this.#read(botId);
 		if (data.routines.length >= this.#max) throw new RoutineLimitError(this.#max);
 		if (data.routines.some(r => r.name === input.name)) throw new Error(`Routine name taken: ${input.name}`);
-		if (data.routines.some(r => r.approvalId === approvalId)) throw new Error(`Approval already used: ${approvalId}`);
-		if (!(await this.#isApproved(botId, approvalId))) {
+		if (approvalId !== undefined && data.routines.some(r => r.approvalId === approvalId))
+			throw new Error(`Approval already used: ${approvalId}`);
+		if (approvalId !== undefined && !(await this.#isApproved(botId, approvalId))) {
 			throw new Error(`Routine needs an approved inbox item; ${approvalId} is not approved for ${botId}`);
 		}
 		const now = this.#now();
@@ -258,7 +268,7 @@ export class RoutineStore {
 			catchUpMax: input.catchUpMax,
 			enabled: true,
 			approvedAt: now,
-			approvalId,
+			...(typeof approval === "string" ? { approvalId: approval } : { approvedBy: approval.decidedBy }),
 		};
 		data.routines.push(routine);
 		data.cursors[routine.id] = now;

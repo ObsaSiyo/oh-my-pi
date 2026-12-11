@@ -5,8 +5,9 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getConfigRootDir, isEnoent, withFileLock } from "@oh-my-pi/pi-utils";
+import { budgetsDir } from "../budget/envelope-store";
 import { appendObservationEvent, automationJournalDir, readObservationEvents } from "../automation/observation";
-import type { BotEvent, BotEventType, BotId, BotRecord } from "./types";
+import type { BotAutonomy, BotEvent, BotEventType, BotId, BotRecord } from "./types";
 
 export const BOT_NAME_RE = /^[a-z0-9-]{1,40}$/;
 export const MAX_ROLE_BYTES = 8 * 1024;
@@ -109,6 +110,8 @@ export interface CreateBotInput {
 	toolAllowlist?: string[];
 	workflowId?: string;
 	sessionFile?: string;
+	/** Defaults to `full`. */
+	autonomy?: BotAutonomy;
 }
 
 export type BotPatch = Partial<Omit<BotRecord, "id" | "createdAt" | "updatedAt" | "revision">>;
@@ -123,7 +126,9 @@ export interface BotStore {
 	paths(id: BotId): BotPaths;
 }
 
-function validate(record: Pick<BotRecord, "name" | "role">): void {
+function validate(record: Pick<BotRecord, "name" | "role" | "autonomy">): void {
+	if (record.autonomy !== undefined && record.autonomy !== "full" && record.autonomy !== "supervised")
+		throw new Error(`Invalid autonomy "${record.autonomy}": use full or supervised`);
 	if (!BOT_NAME_RE.test(record.name)) throw new Error(`Invalid bot name "${record.name}": use [a-z0-9-]{1,40}`);
 	if (Buffer.byteLength(record.role, "utf8") > MAX_ROLE_BYTES) throw new Error("Bot role exceeds 8 KiB");
 }
@@ -162,6 +167,7 @@ export function openBotStore(root: string = botsRoot(), now: () => number = Date
 			const ts = now();
 			const record: BotRecord = {
 				...input,
+				autonomy: input.autonomy ?? "full",
 				id: `bot-${ts.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
 				state: "idle",
 				createdAt: ts,
@@ -221,6 +227,11 @@ export interface JournalOptions {
  */
 export function botJournalDir(root: string = botsRoot()): string {
 	return root === defaultBotsRoot() ? automationJournalDir() : path.join(root, "automation-journal");
+}
+
+/** Budget envelope directory for bots under `root`: the user's for the default root, else inside it (tests). */
+export function botBudgetsDir(root: string = botsRoot()): string {
+	return root === defaultBotsRoot() ? budgetsDir() : path.join(root, "budgets");
 }
 
 /** Append a redacted bot event to the automation journal, tagged with `ids.botId`. */

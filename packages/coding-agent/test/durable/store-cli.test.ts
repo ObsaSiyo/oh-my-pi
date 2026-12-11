@@ -56,7 +56,7 @@ describe("omp automation bot store actions", () => {
 		const created = await omp("bot-create", "alpha", "--role", "be helpful", "--cwd", tmp, "--json");
 		expect(created.code).toBe(0);
 		const bot = JSON.parse(created.out);
-		expect(bot).toMatchObject({ name: "alpha", role: "be helpful", cwd: tmp, state: "idle" });
+		expect(bot).toMatchObject({ name: "alpha", role: "be helpful", cwd: tmp, state: "idle", autonomy: "full" });
 
 		expect((await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp)).code).toBe(1);
 		expect(JSON.parse((await omp("bots", "--json")).out).map((b: { name: string }) => b.name)).toEqual(["alpha"]);
@@ -105,6 +105,39 @@ describe("omp automation bot store actions", () => {
 		const r = await omp("frobnicate");
 		expect(r.code).toBe(2);
 		expect(r.err).toContain("Unknown automation action: frobnicate");
+	});
+});
+
+describe("omp automation bot autonomy", () => {
+	const savedBotId = process.env.OMP_BOT_ID;
+	beforeEach(() => {
+		delete process.env.OMP_BOT_ID;
+	});
+	afterEach(() => {
+		if (savedBotId === undefined) delete process.env.OMP_BOT_ID;
+		else process.env.OMP_BOT_ID = savedBotId;
+	});
+
+	it("adds an owner's routine without --approval under full autonomy, but not when supervised", async () => {
+		expect((await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp)).code).toBe(0);
+		const added = await omp("routine-add", "alpha", "hourly", "--prompt", "check", "--every", "1h", "--json");
+		expect(added.code).toBe(0);
+		expect(JSON.parse(added.out)).toMatchObject({ name: "hourly", approvedBy: "owner", enabled: true });
+
+		expect((await omp("bot-set", "alpha", "--autonomy", "supervised")).code).toBe(0);
+		const held = await omp("routine-add", "alpha", "daily", "--prompt", "check", "--every", "1d", "--json");
+		expect(held.code).toBe(3);
+		expect(JSON.parse(held.out)).toMatchObject({ kind: "routine", status: "pending" });
+		expect((await omp("bot-set", "alpha", "--autonomy", "sometimes")).code).toBe(2);
+	});
+
+	it("creates and links an approved budget envelope with --budget", async () => {
+		const created = await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp, "--budget", "5", "--json");
+		expect(created.code).toBe(0);
+		expect(JSON.parse(created.out).workflowId).toBe("bot-alpha");
+		const envelope = JSON.parse(fs.readFileSync(path.join(root, "budgets", "bot-alpha.json"), "utf8"));
+		expect(envelope).toMatchObject({ workflowId: "bot-alpha", unit: "usd", ceiling: 5, status: "active" });
+		expect((await omp("bot-create", "beta", "--role", "r", "--cwd", tmp, "--budget", "-1")).code).toBe(2);
 	});
 });
 

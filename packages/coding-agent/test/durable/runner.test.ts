@@ -251,7 +251,7 @@ describe("Supervisor", () => {
 
 		const spec = h.spawned[0];
 		expect(spec.cwd).toBe(root);
-		expect(spec.args).toEqual(["--mode", "rpc", "--session", "/sessions/old.jsonl"]);
+		expect(spec.args.slice(0, 4)).toEqual(["--mode", "rpc", "--session", "/sessions/old.jsonl"]);
 		expect(spec.env.OMP_BOT_ID).toBe("b1");
 		const log = received(h);
 		expect(log.findIndex(m => m.type === "set_automation" && m.enabled === true)).toBeGreaterThan(0);
@@ -287,9 +287,54 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
-	it("answers the child's confirm from the inbox decision", async () => {
+	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
+		const h = harness("ok");
+		h.deps.memory = async () => "## Memory\n- [note] prefers small PRs";
+		h.bots.set("b1", bot("b1", { name: "triage", workflowId: "wf-1" }));
+		wake(h, "b1", "req-d");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect((await run.done).status).toBe("completed");
+		const argv = h.spawned[0].args;
+		const directive = argv[argv.indexOf("--append-system-prompt") + 1];
+		expect(directive).toContain("unattended as bot triage");
+		expect(directive).toContain("That envelope IS the budget decision that user rules such as AGENTS.md require");
+		expect(directive).toContain("wf-1");
+		expect(directive).toContain("prefers small PRs");
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("auto-approves the child's confirm under full autonomy and journals auto-review", async () => {
 		const h = harness("confirm");
 		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-auto");
+		let opened = false;
+		h.deps.inbox.openInboxItem = () => {
+			opened = true;
+			throw new Error("inbox must not be asked");
+		};
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect((await run.done).status).toBe("completed");
+		expect(opened).toBe(false);
+		expect(received(h).find(m => m.type === "extension_ui_response")).toEqual({
+			type: "extension_ui_response",
+			id: "ui-1",
+			confirmed: true,
+		});
+		expect(h.events.find(e => e.type === "approval_end")?.data).toMatchObject({
+			kind: "confirm",
+			status: "approved",
+			decidedBy: "auto-review",
+		});
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("answers a supervised bot's confirm from the inbox decision", async () => {
+		const h = harness("confirm");
+		h.bots.set("b1", bot("b1", { autonomy: "supervised" }));
 		wake(h, "b1", "req-c");
 		const sup = new Supervisor(h.deps);
 		const [run] = await sup.tick();
@@ -500,9 +545,36 @@ describe("takeover", () => {
 });
 
 describe("budget gate", () => {
-	it("pauses the bot instead of running when admission refuses", async () => {
+	it("stops a fully autonomous bot: paused with the reason, budget_stop, no inbox item", async () => {
 		const h = harness("ok");
 		h.bots.set("b1", bot("b1", { workflowId: "wf" }));
+		const w = wake(h, "b1", "req-full");
+		const paused: string[] = [];
+		h.deps.budget = {
+			refusal: async () => "workflow-envelope: exhausted",
+			pause: async botId => {
+				paused.push(botId);
+			},
+		};
+		h.deps.inbox.openInboxItem = () => {
+			throw new Error("inbox must not be asked");
+		};
+		const sup = new Supervisor(h.deps);
+		expect(await sup.tick()).toHaveLength(0);
+		expect(paused).toEqual([]);
+		expect(h.bots.get("b1")).toMatchObject({ state: "paused", pausedReason: "budget: workflow-envelope: exhausted" });
+		expect(h.events.find(e => e.type === "budget_stop")?.data).toEqual({
+			workflowId: "wf",
+			reason: "workflow-envelope: exhausted",
+		});
+		expect(h.queue.get(w.id)?.status).toBe("pending");
+		expect(h.spawned).toHaveLength(0);
+		await sup.stop("test");
+	});
+
+	it("pauses a supervised bot through the budget inbox when admission refuses", async () => {
+		const h = harness("ok");
+		h.bots.set("b1", bot("b1", { workflowId: "wf", autonomy: "supervised" }));
 		const w = wake(h, "b1", "req-b");
 		const paused: string[] = [];
 		h.deps.budget = {

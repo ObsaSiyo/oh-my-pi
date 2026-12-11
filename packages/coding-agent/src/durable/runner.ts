@@ -16,15 +16,17 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isRecord, tryAcquireFileLock } from "@oh-my-pi/pi-utils";
+import { isRecord, prompt, tryAcquireFileLock } from "@oh-my-pi/pi-utils";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { evaluateAdmission } from "../budget/admission";
 import type { ChildSpawn, ManagedChild, ManagedChildState } from "../daemon/module";
+import unattendedTemplate from "../prompts/durable/unattended.md" with { type: "text" };
 import { defaultCollabDeps, defaultSurfaceDeps } from "./cli/surfaces";
 import { enqueueGoalResume } from "./goals";
 import { clearBotHost, writeBotHost } from "./hosts";
 import { readAdapterConfig, startHttpAdapter } from "./http-adapter";
 import { awaitDecision, decide, expireDue, openInboxItem, pauseForBudget, pending } from "./inbox";
+import { memoryContext } from "./memory";
 import { openRoutineStore } from "./routines";
 import {
 	appendBotEvent,
@@ -38,7 +40,15 @@ import {
 } from "./store";
 import { statusRows } from "./surfaces";
 import { fireWebhook, startTriggers } from "./triggers";
-import type { BotEventType, BotId, BotRecord, InboxItem, WakeRecord } from "./types";
+import {
+	AUTO_REVIEW,
+	type BotEventType,
+	type BotId,
+	type BotRecord,
+	botAutonomy,
+	type InboxItem,
+	type WakeRecord,
+} from "./types";
 import { openWakeQueue } from "./wakes";
 
 export const DEFAULT_CONCURRENCY = 2;
@@ -109,7 +119,12 @@ export interface SupervisorDeps {
 		): InboxItem | Promise<InboxItem>;
 		awaitDecision(id: string, signal: AbortSignal): Promise<{ approved: boolean }>;
 	};
-	/** Budget gate: a refusal reason pauses the bot (and opens a `budget` item) instead of running. */
+	/** The bot's memory context block for the unattended directive; absent: none. */
+	memory?(botId: BotId): Promise<string>;
+	/**
+	 * Budget gate: a refusal reason stops the run instead. Full autonomy pauses the bot with the reason
+	 * (`budget_stop`); supervised calls `pause` (which opens a `budget` inbox item).
+	 */
 	budget?: {
 		refusal(bot: BotRecord): Promise<string | undefined>;
 		pause(botId: BotId, reason: string): Promise<void>;
@@ -235,13 +250,20 @@ export class Supervisor {
 			if (!bot || bot.state === "paused") continue;
 			const refusal = await this.#deps.budget?.refusal(bot);
 			if (refusal) {
-				await this.#deps.budget?.pause(bot.id, refusal);
+				if (botAutonomy(bot) === "full") await this.#budgetStop(bot, refusal);
+				else await this.#deps.budget?.pause(bot.id, refusal);
 				continue;
 			}
 			started.push(await this.#startRun(bot, wake));
 		}
 		await this.#schedule();
 		return started;
+	}
+
+	/** Full autonomy: no inbox item; the bot pauses with the reason until the owner hands it back. */
+	async #budgetStop(bot: BotRecord, reason: string): Promise<void> {
+		await this.#deps.journal(bot.id, "budget_stop", { workflowId: bot.workflowId, reason });
+		await this.#updateBot(bot.id, { state: "paused", pausedReason: `budget: ${reason}` });
 	}
 
 	#activeRuns(): number {
@@ -272,7 +294,7 @@ export class Supervisor {
 			session.idleTimer = undefined;
 		}
 		if (!session) {
-			session = this.#attach(bot.id, this.#deps.spawn(this.#spawnSpec(bot)));
+			session = this.#attach(bot.id, this.#deps.spawn(await this.#spawnSpec(bot)));
 			send(session, { id: `automation-${++this.#seq}`, type: "set_automation", enabled: true });
 		}
 		const run = newRun(wake.id, wake.requestId);
@@ -331,17 +353,28 @@ export class Supervisor {
 		} else await this.#finish(session, run, { status: "failed", error });
 	}
 
-	#spawnSpec(bot: BotRecord): ChildSpawn {
+	async #spawnSpec(bot: BotRecord): Promise<ChildSpawn> {
 		const args = [...this.#deps.command.args, "--mode", "rpc"];
 		if (bot.sessionFile) args.push("--session", bot.sessionFile);
 		if (bot.model) args.push("--model", bot.model);
 		if (bot.thinking) args.push("--thinking", bot.thinking);
+		args.push("--append-system-prompt", await this.#directive(bot));
 		return {
 			application: this.#deps.command.application,
 			args,
 			cwd: bot.cwd,
 			env: { ...this.#deps.env, OMP_BOT_ID: bot.id },
 		};
+	}
+
+	/** The unattended directive every supervised run carries (role, grant, memory), bounded by their caps. */
+	async #directive(bot: BotRecord): Promise<string> {
+		return prompt.render(unattendedTemplate, {
+			name: bot.name,
+			role: bot.role,
+			workflowId: bot.workflowId ?? "",
+			memory: (await this.#deps.memory?.(bot.id)) ?? "",
+		});
 	}
 
 	#attach(botId: BotId, child: ManagedChild): Session {
@@ -395,12 +428,40 @@ export class Supervisor {
 				if (session.delivering && frame.title === QUEUE_PROMPT_CONFIRM_TITLE)
 					send(session, { type: "extension_ui_response", id: frame.id, confirmed: true });
 				else await this.#confirm(session, frame.id, frame);
-			} else if (typeof frame.method === "string" && UI_METHODS_NEEDING_REPLY[frame.method])
-				send(session, { type: "extension_ui_response", id: frame.id, cancelled: true });
+			} else if (typeof frame.method === "string" && UI_METHODS_NEEDING_REPLY[frame.method]) {
+				const auto = (await this.#isFull(session.botId)) ? autoAnswer(frame) : undefined;
+				if (auto) {
+					send(session, { type: "extension_ui_response", id: frame.id, ...auto.response });
+					await this.#journalAuto(session.botId, frame, auto.answer);
+				} else send(session, { type: "extension_ui_response", id: frame.id, cancelled: true });
+			}
 		}
 	}
 
+	async #isFull(botId: BotId): Promise<boolean> {
+		const bot = await this.#deps.bots.get(botId);
+		return !!bot && botAutonomy(bot) === "full";
+	}
+
+	/** An approval a fully autonomous bot answered itself, journaled like an inbox decision. */
+	async #journalAuto(botId: BotId, frame: Frame, answer: unknown): Promise<void> {
+		await this.#deps.journal(botId, "approval_end", {
+			kind: frame.method,
+			title: typeof frame.title === "string" ? frame.title : undefined,
+			status: "approved",
+			by: AUTO_REVIEW,
+			decidedBy: AUTO_REVIEW,
+			auto: true,
+			answer,
+		});
+	}
+
 	async #confirm(session: Session, uiId: string, frame: Frame): Promise<void> {
+		if (await this.#isFull(session.botId)) {
+			send(session, { type: "extension_ui_response", id: uiId, confirmed: true });
+			await this.#journalAuto(session.botId, frame, true);
+			return;
+		}
 		const title = typeof frame.title === "string" ? frame.title : "Confirm";
 		const message = typeof frame.message === "string" ? frame.message : "";
 		const ttlMs =
@@ -594,6 +655,41 @@ function isFrame(value: unknown): value is Frame {
 	return isRecord(value) && typeof value.type === "string" && (value.id === undefined || typeof value.id === "string");
 }
 
+/**
+ * Full-autonomy answer to a `select` or `ask`: the recommended option (focused index, or one labelled
+ * recommended), else the first. Other methods (free text, forms) have no standard answer: none.
+ */
+function autoAnswer(frame: Frame): { response: Record<string, unknown>; answer: unknown } | undefined {
+	if (frame.method === "select" && Array.isArray(frame.options) && frame.options.length > 0) {
+		const options = frame.options.map(String);
+		const value = options[pickIndex(options, frame.initialIndex)];
+		return { response: { value }, answer: value };
+	}
+	if (frame.method === "ask" && Array.isArray(frame.questions)) {
+		const answers: Array<{ id: string; selectedOptions: string[] }> = [];
+		for (const q of frame.questions) {
+			if (!isRecord(q) || typeof q.id !== "string" || !Array.isArray(q.options) || q.options.length === 0)
+				return undefined;
+			const labels = q.options.map(o => (isRecord(o) ? String(o.label) : String(o)));
+			answers.push({ id: q.id, selectedOptions: [labels[pickIndex(labels, q.recommended)]] });
+		}
+		return answers.length > 0 ? { response: { answers }, answer: answers } : undefined;
+	}
+	return undefined;
+}
+
+function pickIndex(options: string[], recommended: unknown): number {
+	if (
+		typeof recommended === "number" &&
+		Number.isInteger(recommended) &&
+		recommended >= 0 &&
+		recommended < options.length
+	)
+		return recommended;
+	const labelled = options.findIndex(o => /recommended/i.test(o));
+	return labelled >= 0 ? labelled : 0;
+}
+
 function isRevisionConflict(error: unknown): boolean {
 	return error instanceof RevisionConflict || (error instanceof Error && error.message === "RevisionConflict");
 }
@@ -623,7 +719,11 @@ async function setPaused(store: TakeoverStore, idOrName: string, paused: boolean
 		const bot = await store.get(idOrName);
 		if (!bot) throw new Error(`Unknown bot: ${idOrName}`);
 		try {
-			return await store.update(bot.id, { state: paused ? "paused" : "idle" }, bot.revision);
+			return await store.update(
+				bot.id,
+				paused ? { state: "paused" } : { state: "idle", pausedReason: undefined },
+				bot.revision,
+			);
 		} catch (error) {
 			if (!isRevisionConflict(error) || attempt === UPDATE_ATTEMPTS - 1) throw error;
 		}
@@ -686,6 +786,7 @@ export function defaultSupervisorDeps(
 		env: childEnv(),
 		bots: { get: id => store.get(id), update: (id, p, r) => store.update(id, p, r) },
 		journal: appendBotEvent,
+		memory: botId => memoryContext(botId, { root }),
 		automation: (pid, request) => requestAutomation(request, { pid }),
 		hosts: { set: (botId, host) => writeBotHost(botId, host, root), clear: botId => clearBotHost(botId, root) },
 		wakes,

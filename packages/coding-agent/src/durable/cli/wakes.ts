@@ -6,7 +6,16 @@ import { logger } from "@oh-my-pi/pi-utils";
 import { openInboxItem } from "../inbox";
 import { openRoutineStore, type RoutineInput, type RoutineStore } from "../routines";
 import { appendBotEvent, botsRoot, openBotStore } from "../store";
-import type { BotAction, BotEventType, BotFlags, BotRecord, RoutineRecord, TriggerSpec } from "../types";
+import {
+	AUTO_REVIEW,
+	type BotAction,
+	type BotEventType,
+	type BotFlags,
+	type BotRecord,
+	botAutonomy,
+	type RoutineRecord,
+	type TriggerSpec,
+} from "../types";
 import { openWakeQueue } from "../wakes";
 
 const ROUTINE_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
@@ -150,7 +159,7 @@ export const actions: Record<string, BotAction> = {
 	},
 	"routine-add": {
 		summary:
-			"Add a routine (needs approval): omp automation routine-add <bot> <name> --prompt <text> (--every 15m | --cron '<expr>' | --file p | --git repo [--branch b] | --webhook n | --message [from]) [--catch-up run_once|skip|run_all] [--catch-up-max n] [--effects a,b] [--budget n] [--goal] [--approval <inbox id>]",
+			"Add a routine (a supervised bot needs an inbox approval): omp automation routine-add <bot> <name> --prompt <text> (--every 15m | --cron '<expr>' | --file p | --git repo [--branch b] | --webhook n | --message [from]) [--catch-up run_once|skip|run_all] [--catch-up-max n] [--effects a,b] [--budget n] [--goal] [--approval <inbox id>]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -178,6 +187,26 @@ export const actions: Record<string, BotAction> = {
 				perRunBudget: str(flags, "budget") === undefined ? undefined : Number(str(flags, "budget")),
 			};
 			const approval = str(flags, "approval");
+			if (!approval && botAutonomy(bot) === "full") {
+				// The owner at the CLI decides now; a bot creating its own routine is auto-review.
+				const decidedBy = process.env.OMP_BOT_ID ? AUTO_REVIEW : "owner";
+				try {
+					const r = await openRoutines().createRoutine(bot.id, input, { decidedBy });
+					await appendBotEvent(bot.id, "approval_end", {
+						kind: "routine",
+						title: `Create routine ${name} (${describeSchedule(schedule)})`,
+						status: "approved",
+						by: decidedBy,
+						decidedBy,
+						...(decidedBy === AUTO_REVIEW ? { auto: true } : {}),
+						routineId: r.id,
+					});
+					emit(flags, r, `Routine ${r.name} (${r.id}) ${describeSchedule(r.schedule)}`);
+					return 0;
+				} catch (err) {
+					return fail(err instanceof Error ? err.message : String(err));
+				}
+			}
 			if (!approval) {
 				const item = await openInboxItem(bot.id, {
 					kind: "routine",
