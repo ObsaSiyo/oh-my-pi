@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { BudgetLedger } from "@oh-my-pi/pi-coding-agent/budget/ledger";
+import { priceIdentity } from "@oh-my-pi/pi-coding-agent/budget/price-identity";
 import { type WorkflowEnvelope, writeEnvelope } from "@oh-my-pi/pi-coding-agent/budget/envelope-store";
 import {
 	requestReservation,
@@ -94,13 +95,13 @@ describe("WorkflowGate", () => {
 		expect((await g.reserve("fits", { usd: 0.9 })).admitted).toBe(true);
 	});
 
-	it("settles a reservation with provider-measured usage and records the overrun unclipped", async () => {
+	it("settles a reservation with catalog-priced usage and records the overrun unclipped", async () => {
 		await writeEnvelope(envelope(10), dir);
 		const g = gate();
 		expect((await g.reserve("op", { usd: 1 })).admitted).toBe(true);
-		await g.settle(WORKFLOW, "op", { usd: 3, tokens: 10 });
+		await g.settle(WORKFLOW, "op", { usd: 3, tokens: 10 }, priceIdentity(model({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0 })));
 		const settled = (await new BudgetLedger(WORKFLOW, dir).entries()).filter(e => e.kind === "settle");
-		expect(settled).toEqual([expect.objectContaining({ amount: 3, provenance: "provider-measured", overrun: 2 })]);
+		expect(settled).toEqual([expect.objectContaining({ amount: 3, provenance: "catalog-estimate", overrun: 2 })]);
 	});
 
 	it("refuses a direct-admit request once the envelope is used up, without sending it", async () => {

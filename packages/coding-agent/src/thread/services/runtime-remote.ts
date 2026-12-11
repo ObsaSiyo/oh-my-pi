@@ -7,6 +7,7 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessageEventStream, ServiceTier, StoredAuthCredential } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
+import { type PriceIdentity, priceIdentity } from "../../budget/price-identity";
 import { type ReserveResult, requestReservation, reserveRefusal, type UpperBound } from "../../budget/workflow-gate";
 import { type ArtifactManagerApi, writeArtifact } from "../../session/artifacts";
 import type { AgentStorageApi, ModelPerfSample, ModelPerfStats } from "../../session/agent-storage";
@@ -43,7 +44,10 @@ export type CostGateProtocol = {
 	/** Reserve `bound` against main's workflow envelope; unlinked or plain gates admit without a reservation. */
 	reserve: RpcMethod<[operationId: string, bound: UpperBound], ReserveResult>;
 	/** Settle a reservation {@link reserve} admitted. */
-	settle: RpcMethod<[workflowId: string, operationId: string, usage: MeasuredUsage | undefined], void>;
+	settle: RpcMethod<
+		[workflowId: string, operationId: string, usage: MeasuredUsage | undefined, price: PriceIdentity],
+		void
+	>;
 	/**
 	 * Subscribe `listener` to `session.maxCost` changes, each carrying whether a cap is set
 	 * afterwards; returns whether one is set now. Main drops the subscription once the listener
@@ -187,8 +191,9 @@ export class RemoteCostGate extends remoteClass<CostGateProtocol>()({ spent: "ge
 		if (!result.admitted) throw new CostCapError(reserveRefusal(result));
 		if (!result.linked) return undefined;
 		const { workflowId, operationId } = result;
+		const price = priceIdentity(model);
 		return {
-			settle: usage => this.#remote.notify("settle", workflowId, operationId, usage),
+			settle: usage => this.#remote.notify("settle", workflowId, operationId, usage, price),
 		};
 	}
 

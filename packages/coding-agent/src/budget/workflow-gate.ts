@@ -4,7 +4,7 @@
  * {@link WorkflowGate} delegates the session cap (`session.maxCost`) to the wrapped gate. While the
  * session carries a workflow link, every chargeable request additionally reserves an estimate (prompt plus a bounded output
  * allowance, {@link requestReservation}) against the workflow's envelope in its {@link BudgetLedger} before it is sent, and settles that
- * reservation with the provider-measured usage once the response finishes. Without a link the gate
+ * reservation with the measured usage, stamped with the model's price identity, once the response finishes. Without a link the gate
  * behaves exactly like the wrapped one.
  */
 import type { AssistantMessageEventStream, Model } from "@oh-my-pi/pi-ai";
@@ -22,7 +22,8 @@ import {
 import { isAdmissionOpen } from "./decisions";
 import { type BudgetUnit, budgetsDir, readEnvelope } from "./envelope-store";
 import { emitBudgetEvent } from "./events";
-import { BudgetLedger } from "./ledger";
+import { BudgetLedger, type Provenance } from "./ledger";
+import { type PriceIdentity, priceIdentity } from "./price-identity";
 
 /** Name every workflow-envelope refusal carries. */
 export const WORKFLOW_ENVELOPE_GATE = "workflow-envelope";
@@ -250,8 +251,16 @@ export class WorkflowGate implements CostGateApi {
 		});
 	}
 
-	/** Settles `operationId` with provider-measured usage; `undefined` usage settles it as unknown. */
-	async settle(workflowId: string, operationId: string, usage: MeasuredUsage | undefined): Promise<void> {
+	/**
+	 * Settles `operationId` with usage priced at `price`: a catalog-priced amount is a `catalog-estimate`;
+	 * missing usage or an unpriced model settles as `unknown` (counted as unknown, never as \$0).
+	 */
+	async settle(
+		workflowId: string,
+		operationId: string,
+		usage: MeasuredUsage | undefined,
+		price: PriceIdentity,
+	): Promise<void> {
 		const ledger = new BudgetLedger(workflowId, this.#dir);
 		const read = await readEnvelope(workflowId, this.#dir);
 		const unit: BudgetUnit = read.state === "known" ? read.envelope.unit : "usd";
@@ -259,21 +268,24 @@ export class WorkflowGate implements CostGateApi {
 			entry => entry.kind === "reserve" && entry.operationId === operationId,
 		);
 		const reservedAmount = reserved?.kind === "reserve" ? reserved.amount : 0;
-		const amount = usage === undefined ? 0 : unit === "usd" ? usage.usd : usage.tokens;
+		const priced = usage !== undefined && (unit === "tokens" || price.known);
+		const amount = !priced ? 0 : unit === "usd" ? usage.usd : usage.tokens;
+		const provenance: Provenance = !priced ? "unknown" : unit === "usd" ? "catalog-estimate" : "provider-measured";
 		await ledger.append({
 			kind: "settle",
 			operationId,
 			amount,
-			provenance: usage === undefined ? "unknown" : "provider-measured",
+			provenance,
 			at: new Date().toISOString(),
 			overrun: Math.max(0, amount - reservedAmount),
+			price: price.known ? price : "unknown",
 		});
 		emitBudgetEvent({
 			kind: "budget_settle",
 			workflowId,
 			operationId,
 			amount,
-			reason: usage === undefined ? "unknown" : "provider-measured",
+			reason: provenance,
 		});
 	}
 
@@ -288,9 +300,10 @@ export class WorkflowGate implements CostGateApi {
 		if (!result.admitted) throw new CostCapError(reserveRefusal(result));
 		if (!result.linked) return undefined;
 		const { workflowId, operationId } = result;
+		const price = priceIdentity(model);
 		return {
 			settle: usage => {
-				this.settle(workflowId, operationId, usage).catch(error =>
+				this.settle(workflowId, operationId, usage, price).catch(error =>
 					logger.warn("workflow budget settle failed", { workflowId, operationId, error: String(error) }),
 				);
 			},

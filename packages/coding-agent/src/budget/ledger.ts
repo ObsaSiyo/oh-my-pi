@@ -2,12 +2,23 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
 import { budgetsDir } from "./envelope-store";
+import type { KnownPriceIdentity } from "./price-identity";
 
-export type Provenance = "provider-measured" | "estimate" | "unknown";
+/** `estimate` is the legacy label of rows written before price identity; it still parses as an estimate. */
+export type Provenance = "provider-measured" | "catalog-estimate" | "estimate" | "unknown";
 
 export type LedgerEntry =
 	| { kind: "reserve"; operationId: string; amount: number; at: string; revision: number }
-	| { kind: "settle"; operationId: string; amount: number; provenance: Provenance; at: string; overrun: number }
+	| {
+			kind: "settle";
+			operationId: string;
+			amount: number;
+			provenance: Provenance;
+			at: string;
+			overrun: number;
+			/** Rates that priced the amount; absent on legacy rows. Never re-priced on read. */
+			price?: KnownPriceIdentity | "unknown";
+		}
 	| { kind: "release"; operationId: string; at: string };
 
 export interface LedgerBalance {
@@ -31,7 +42,10 @@ function isEntry(value: unknown): value is LedgerEntry {
 	return (
 		v.kind === "settle" &&
 		typeof v.overrun === "number" &&
-		(v.provenance === "provider-measured" || v.provenance === "estimate" || v.provenance === "unknown")
+		(v.provenance === "provider-measured" ||
+			v.provenance === "catalog-estimate" ||
+			v.provenance === "estimate" ||
+			v.provenance === "unknown")
 	);
 }
 
@@ -99,7 +113,7 @@ export class BudgetLedger {
 			if (e.kind === "release") continue;
 			overrun += e.overrun;
 			if (e.provenance === "provider-measured") measured += e.amount;
-			else if (e.provenance === "estimate") estimated += e.amount;
+			else if (e.provenance === "estimate" || e.provenance === "catalog-estimate") estimated += e.amount;
 			else unknownOps++;
 		}
 		let reserved = 0;

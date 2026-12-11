@@ -23,7 +23,8 @@ export interface BudgetSnapshot {
 	/** Operations settled without a measured or estimated amount. */
 	unknown: number;
 	remaining: number;
-	provenance: Provenance;
+	/** Aggregate label; catalog-priced amounts count as `estimate`. */
+	provenance: Exclude<Provenance, "catalog-estimate">;
 	status: BudgetSnapshotStatus;
 	stopReason?: string;
 }
@@ -32,7 +33,7 @@ export async function budgetSnapshot(workflowId: string, dir: string = budgetsDi
 	const read = await readEnvelope(workflowId, dir);
 	const envelope = read.state === "known" ? read.envelope : undefined;
 	const balance = await new BudgetLedger(workflowId, dir).balance(envelope?.ceiling ?? 0);
-	const provenance: Provenance =
+	const provenance: BudgetSnapshot["provenance"] =
 		balance.unknownOps > 0 ? "unknown" : balance.estimated > 0 ? "estimate" : "provider-measured";
 	const snapshot: BudgetSnapshot = {
 		workflowId,
