@@ -1,0 +1,55 @@
+# Workflow budgets
+
+A workflow budget is an owner-approved spending envelope shared by every session linked to one workflow: the parent session, its subagents and child sessions, scheduled prompts and `/loop` replays. It sits on top of the existing per-session limits; `session.warnCost`/`session.maxCost` (`--warn-cost`/`--max-cost`) and the `/goal` token budget behave exactly as before.
+
+## Envelopes
+
+An envelope records the workflow id, owner, scope, unit (`usd` or `tokens`), horizon (start, optional end), ceiling, revision, status (`active`, `exhausted`, `closed`) and who approved it. Envelopes live under `<config root>/budgets/` as `<workflowId>.json` (file mode 0600, directory 0700).
+
+An envelope that is missing, unreadable or past its horizon end reads as **unknown**. Unknown never means "unlimited": a linked session with an unknown envelope is refused admission.
+
+The session's link to its workflow (`workflow_link`) survives reopening the session, is inherited by child sessions, and is untouched by `/goal` replacement.
+
+## `/budget`
+
+```
+/budget create <ceiling> [usd|tokens]
+/budget raise <ceiling>
+/budget close
+/budget show
+```
+
+`create` and `raise` open a confirmation dialog at the host terminal and record the result as an approval; the decision spends that approval exactly once. A raise without a fresh granted approval is refused and leaves the envelope unchanged; each approved raise bumps the revision by one. `close` blocks new admission. `show` prints the snapshot described below.
+
+## Endpoint ops
+
+The `omp automation` local endpoint exposes `budget_show` (a read) and `budget_raise` (`sessionId`, `ceiling`, optional `workflowId`). `budget_raise` always asks at the host and is recorded in `approvals`; the endpoint never raises a budget on its own. Over RPC, `get_budget` returns the linked snapshot (`null` while unlinked). Turn-starting ops are refused with `budget_exhausted` before any approval dialog opens when the envelope has no admissible balance.
+
+## Gate order
+
+Every model turn passes the admission gates in a fixed order; the first refusing gate wins and is named in the refusal:
+
+1. `provider-quota` — provider usage reports (stale reports are skipped)
+2. `session.maxCost` — the per-session cost cap
+3. `workflow-envelope` — the workflow envelope and its ledger
+4. `goal-token-budget` — the active `/goal` budget
+5. `turn-cap` — loop/schedule turn limits
+6. `max-time` — deadlines
+
+Within the workflow gate, a request whose model price is unknown is refused under the hard policy rather than admitted unpriced. A small headroom share is held back from ordinary admission.
+
+## Ledger
+
+Each workflow has an append-only ledger (`<workflowId>.ledger.jsonl`, mode 0600) of `reserve`, `settle` and `release` entries. Reservations are taken under a per-workflow lock, so parent and child gates on the same workflow cannot together oversubscribe the remaining balance. Settlement records the provider-measured amount (or an estimate, or `unknown`) without clipping: an overrun past the reservation is recorded in full and stays in the balance.
+
+The balance is computed from the ledger alone, so restarting, resuming a session or replacing its goal never resets it. Reservations left open by a process that ended are reported as `budget_interrupted` and stay reserved; they are never guessed settled.
+
+Once the envelope is exhausted, due scheduled prompts are dropped without being completed or retried, and `/loop` replays stop without submitting or counting an iteration. Such stops are labelled `stopped`, never `completed`.
+
+## Visibility
+
+One snapshot feeds every surface: `/budget show`, `omp automation` status, RPC `get_budget` and the status-line segment (`budget $1.20/$5.00 stopped`). It reports scope, unit, period, ceiling, reserved, measured, estimated, unknown operations, remaining (negative after an overrun), provenance and status (`active`, `stopped`, `closed`, `unknown`). It carries no owner, approver or account identity. Budget events (`budget_reserve`, `budget_settle`, `budget_refused`, `budget_revised`, `budget_interrupted`) appear in the automation event journal.
+
+## Non-goals
+
+Pi-durable's per-instance `createBudget` token budget (a warning at 80%, sends refused once exceeded) served as a design reference only. Workflow budgets add no second scheduler — scheduled prompts and loops keep their existing runners and only consult admission — and claim no provider-account authority: the envelope limits what omp spends, it does not read or set provider billing limits.

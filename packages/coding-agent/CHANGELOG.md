@@ -8,6 +8,7 @@
 - `omp automation` observes the session: `events` (numbered, long-polled, `--follow`, survives restarts as `interrupted`), `subagents` and `subagent-log` (nested and finished, matching the Subagents panel), `jobs`, `todos`, `approvals`, `trace`, `logs`, plus `abort`, `cancel-subagent` and `job-cancel`; `--request-id` makes retries act once. RPC gains `get_todos` and `get_jobs`
 - Extension hooks: `subagent_start`/`subagent_progress`/`subagent_end`, `cost_warning`, `cost_cap_refused`, `request_admission` (can refuse a model request), `provider_frame`, `job_start`/`job_end`, `todos_changed`, `queue_update`, `schedule_added`/`schedule_due`/`schedule_dropped`, `loop_iteration`, `model_changed`, `thinking_level_changed`, `irc_message`, `dialog_opened`/`dialog_closed` and `automation_request` (can allow or deny `omp automation` requests)
 - Trace capture records request and response bodies of subagents on worker threads too
+- Workflow budgets: `/budget create|raise|close|show` sets an owner-approved spending envelope shared by a session, its subagents, scheduled prompts and loops; raising always needs a fresh approval. Admission refuses turns once the envelope is used up, unknown or the model price is unknown, and stops schedules and loops as `stopped` rather than completed. Spend is shown in the status line, `omp automation` status, RPC `get_budget` and endpoint ops `budget_show`/`budget_raise`. See `docs/budgets.md`
 
 ## [19.4.11] - 2026-12-10
 
