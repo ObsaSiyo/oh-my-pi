@@ -31,6 +31,8 @@ export const DURABLE_BOTS_REFRESH_MS = 5000;
 export class DurableBotsHudModel {
 	readonly rows = signal<readonly BotPanelRow[]>([]);
 	/** Every bot listed (and a quiet list unfolded), with a `… show less` row. */
+	/** Short highlight on a bot's row after a notification: its text and when it arrived (ms). */
+	readonly badges = signal<Readonly<Record<string, { text: string; at: number }>>>({});
 	readonly expanded = signal(false);
 	/** Only the header line (the shared dock state is folded, see `DockExpansion`). */
 	readonly folded = signal(false);

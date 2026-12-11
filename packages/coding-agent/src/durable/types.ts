@@ -128,6 +128,9 @@ export interface BotEvent {
 	botId: BotId;
 	type: BotEventType;
 	data: Record<string, unknown>;
+	/** Position in its journal and the journal's session id (the bot id for supervisor events). */
+	seq?: number;
+	sessionId?: string;
 	/** Correlation ids of a session event (e.g. `toolCallId`, `subagentId`). */
 	ids?: Record<string, unknown>;
 }

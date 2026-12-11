@@ -219,6 +219,19 @@ describe("DurableBotsHud sub-line tree", () => {
 	});
 });
 
+describe("DurableBotsHud notification badge", () => {
+	test("highlights the bot's row for a minute after a notification", () => {
+		const model = new DurableBotsHudModel();
+		model.rows.set([bot("bot-a", { name: "costbot", state: "running" })]);
+		model.badges.set({ "bot-a": { text: "finished", at: NOW - 30_000 } });
+		expect(paint(() => <DurableBotsHud model={model} />, 100).rows.join("\n")).toContain(
+			"costbot running ● finished",
+		);
+		model.badges.set({ "bot-a": { text: "finished", at: NOW - 61_000 } });
+		expect(paint(() => <DurableBotsHud model={model} />, 100).rows.join("\n")).not.toContain("finished");
+	});
+});
+
 describe("DurableBotsFeed", () => {
 	test("skips loading while no bot exists and clears rows once they are gone", async () => {
 		const model = new DurableBotsHudModel();

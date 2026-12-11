@@ -896,6 +896,19 @@ export const cfgMotionResolved = combine(
 	},
 );
 
+export const cfgBotsNotifyAgent = register({
+	id: "bots.notifyAgent",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "interaction",
+		group: "Automation",
+		label: "Notify Agent of Bot Events",
+		description:
+			"Send the agent a compact message when a durable bot's run ends, pauses or needs approval (it wakes an idle agent); the chat notice always shows",
+	},
+});
+
 export const cfgDisplayPinnedAgents = register({
 	id: "display.pinnedAgents",
 	type: "enum",

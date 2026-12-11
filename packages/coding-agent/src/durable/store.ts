@@ -259,6 +259,8 @@ export async function readBotEvents(botId: BotId, opts: { root?: string; limit?:
 		const { botId: _botId, ...ids } = (event.ids ?? {}) as Record<string, unknown>;
 		return {
 			ts: event.at,
+			seq: event.sequence,
+			sessionId: event.sessionId,
 			botId,
 			type: event.type as BotEventType,
 			data: (event.data ?? {}) as Record<string, unknown>,

@@ -36,13 +36,24 @@ export function durableBotStateLook(theme: Theme, state: BotState, label: string
 	return { icon: theme.fg(color, theme.symbols.symbol(symbol)), state: theme.fg(color, label) };
 }
 
-function botLine(theme: Theme, row: BotPanelRow, now: number, width: number): { head: string; activity?: string } {
+/** How long a notification badge stays on its row. */
+const BADGE_MS = 60_000;
+
+function botLine(
+	theme: Theme,
+	row: BotPanelRow,
+	now: number,
+	width: number,
+	badge?: { text: string; at: number },
+): { head: string; activity?: string } {
 	const text = durableBotRowText(row, now);
 	const look = durableBotStateLook(theme, row.state, text.state);
 	const sep = theme.symbols.symbol("sep.dot");
 	const trail = text.meta.map(part => `${sep}${part}`).join("");
 	const head = truncate(
-		`${look.icon} ${theme.style("strong", durableBotLine(row.name))} ${look.state}${theme.fg("dim", trail)}`,
+		`${look.icon} ${theme.style("strong", durableBotLine(row.name))} ${look.state}${theme.fg("dim", trail)}${
+			badge && now - badge.at < BADGE_MS ? theme.fg("accent", ` ● ${durableBotLine(badge.text)}`) : ""
+		}`,
 		width,
 		"",
 	);
@@ -88,7 +99,7 @@ function paintDurableBots(node: UiNode, cx: PaintContext): Block {
 		const last = index === layout.items - 1 && !layout.toggle;
 		const lead = ` ${dim(symbols.symbol(last ? "tree.last" : "tree.branch"))} `;
 		const top = rows.length;
-		const line = botLine(theme, bot, now, Math.max(0, content - visibleWidth(lead)));
+		const line = botLine(theme, bot, now, Math.max(0, content - visibleWidth(lead)), model.badges()[bot.id]);
 		rows.push(`${pad}${truncate(`${lead}${line.head}`, content, "")}`);
 		const guide = last ? "    " : ` ${dim(symbols.symbol("tree.vertical"))}  `;
 		if (bot.lines && bot.lines.length > 0) {

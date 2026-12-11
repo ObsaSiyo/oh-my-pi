@@ -330,6 +330,7 @@ import {
 	cfgDisplayAdvisorCollapsedLines,
 	cfgDisplayCacheMissMarker,
 	cfgDisplayCollapseCompacted,
+	cfgBotsNotifyAgent,
 	cfgDisplayPinnedAgents,
 	cfgDisplayShellVisualization,
 	cfgDisplayShowTokenUsage,
@@ -469,11 +470,18 @@ import type { TurnAct } from "../session/transcript/transcript-actions";
 import type { Composer } from "../ui/composer";
 import type { DialogVim } from "../ui/composer/vim-editor";
 import { enabledMagicKeywords } from "../ui/composer/magic-keywords";
-import { anyBots, defaultBotPanelDeps, loadBotDetail, loadBotPanel } from "../durable/panel";
+import {
+	BOT_NOTIFICATION_MESSAGE,
+	BOT_NOTIFICATIONS_ENTRY,
+	BotNotifier,
+	type CursorData,
+} from "../durable/notifications";
+import { anyBots, type BotPanelDeps, defaultBotPanelDeps, loadBotDetail, loadBotPanel } from "../durable/panel";
 import { reportTextView } from "./controllers/command-views";
 import { durableBotDetailText, durableBotsListText } from "./view-model/overlays/durable-bot-detail";
 import {
 	DockExpansion,
+	DURABLE_BOTS_REFRESH_MS,
 	DurableBotsFeed,
 	deferredMaxRows,
 	durableBotLine,
@@ -1921,6 +1929,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			load: () => loadBotPanel(botDeps),
 		});
 		botsFeed.start();
+		this.#startBotNotifier(botDeps);
 		this.#eventBusUnsubscribers.push(() => botsFeed.dispose());
 		this.hud.queue.onEdit = () => this.handleDequeue();
 
@@ -8142,6 +8151,61 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	toggleToolOutputExpansion(): void {
 		this.#inputController.toggleToolOutputExpansion();
+	}
+
+	/**
+	 * Show each bot journal notification once in this session and hand it to the agent. The cursor is a
+	 * custom session entry, so a restart, resume or crash catches up from it (see durable/notifications).
+	 */
+	#startBotNotifier(botDeps: BotPanelDeps): void {
+		let sessionId = "";
+		const notifier = new BotNotifier({
+			root: botDeps.root,
+			anyBots,
+			listBots: () => botDeps.listBots(),
+			readEvents: (id, limit) => botDeps.readEvents(id, limit),
+			commitsSince: (cwd, base) => botDeps.commitsSince(cwd, base),
+			cursor: {
+				load: () => {
+					const entries = this.sessionManager.getEntries();
+					for (let i = entries.length - 1; i >= 0; i--) {
+						const e = entries[i];
+						if (e.type === "custom" && e.customType === BOT_NOTIFICATIONS_ENTRY) return e.data as CursorData;
+					}
+					return undefined;
+				},
+				save: data => void this.sessionManager.appendCustomEntry(BOT_NOTIFICATIONS_ENTRY, data),
+			},
+			deliver: async batch => {
+				const now = Date.now();
+				const badges = { ...this.hud.durableBots.badges.peek() };
+				for (const n of batch) {
+					this.showStatus(n.text);
+					badges[n.botId] = { text: n.badge, at: now };
+				}
+				this.hud.durableBots.badges.set(badges);
+				if (!cfgBotsNotifyAgent.get(settings)) return;
+				await this.session.sendCustomMessage(
+					{
+						customType: BOT_NOTIFICATION_MESSAGE,
+						content: batch.map(n => n.agentText).join("\n"),
+						display: false,
+						attribution: "agent",
+					},
+					{ triggerTurn: true, deliverAs: "followUp" },
+				);
+			},
+		});
+		const timer = setInterval(() => {
+			const id = this.sessionManager.getSessionId();
+			if (id !== sessionId) {
+				sessionId = id;
+				notifier.reset();
+			}
+			notifier.poll().catch((error: unknown) => logger.warn("Bot notifications failed", { error: String(error) }));
+		}, DURABLE_BOTS_REFRESH_MS);
+		timer.unref();
+		this.#eventBusUnsubscribers.push(() => clearInterval(timer));
 	}
 
 	toggleDockExpanded(): boolean {

@@ -75,7 +75,16 @@ describe("bot journal", () => {
 		const bot = await openBotStore().create({ name: "alpha", role: "r", cwd: "/tmp" });
 		await appendBotEvent(bot.id, "run_end", { token: "abc", note: "ok" }, { now: () => 5 });
 		const events = await readBotEvents(bot.id);
-		expect(events).toEqual([{ ts: 5, botId: bot.id, type: "run_end", data: { token: "[redacted]", note: "ok" } }]);
+		expect(events).toEqual([
+			{
+				ts: 5,
+				seq: 1,
+				sessionId: bot.id,
+				botId: bot.id,
+				type: "run_end",
+				data: { token: "[redacted]", note: "ok" },
+			},
+		]);
 	});
 
 	it("writes automation journal records tagged with the bot and no per-bot journal file", async () => {
