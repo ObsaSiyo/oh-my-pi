@@ -351,6 +351,7 @@ export interface ToolSession {
 			Pick<
 				SessionManager,
 				| "getSessionId"
+				| "getWorkflowId"
 				| "getLeafId"
 				| "appendModelUsage"
 				| "getArtifactsDir"

@@ -33,6 +33,9 @@ import taskCoordinationAdvisoryTemplate from "../prompts/tools/task-coordination
 import taskFollowUpTemplate from "../prompts/tools/task-follow-up.md" with { type: "text" };
 import taskSpawnFeedbackTemplate from "../prompts/tools/task-spawn-feedback.md" with { type: "text" };
 import taskSpecializationAdvisoryTemplate from "../prompts/tools/task-specialization-advisory.md" with { type: "text" };
+import { subagentRefusal } from "../budget/frugal";
+import { readEnvelope } from "../budget/envelope-store";
+import { budgetSnapshot } from "../budget/visibility";
 import { AgentRegistry, agentTranscriptStorage, isResumable } from "../registry/agent-registry";
 import { truncateForPrompt } from "../tools/approval";
 import { hasWaitTool } from "../tools/wait";
@@ -1130,6 +1133,17 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		}
 	}
 
+	/** B8: no subagents once a frugal budget is nearly spent, or past its `maxSubagents`. */
+	async #subagentBudgetRefusal(): Promise<string | undefined> {
+		const workflowId = this.session.sessionManager?.getWorkflowId?.();
+		if (!workflowId) return undefined;
+		const read = await readEnvelope(workflowId);
+		if (read.state !== "known") return undefined;
+		const snapshot = await budgetSnapshot(workflowId);
+		const running = AgentRegistry.global().list().filter(r => r.kind === "sub" && r.status === "running").length;
+		return subagentRefusal(read.envelope, snapshot, running);
+	}
+
 	async #dispatch(
 		toolCallId: string,
 		rawParams: unknown,
@@ -1140,6 +1154,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		// Schema defaults fill `agent` for model calls, but internal callers
 		// and stale transcripts can bypass arktype. `spawnParamsFor` resolves each
 		// item's agent type against the session's actual default agent.
+		const budgetRefusal = await this.#subagentBudgetRefusal();
+		if (budgetRefusal) return createTaskModeError(`Task execution failed: ${budgetRefusal}`);
 		const defaultAgent = this.#defaultAgent();
 		const batchEnabled = this.#isBatchEnabled();
 		const plan = planSpawns(
