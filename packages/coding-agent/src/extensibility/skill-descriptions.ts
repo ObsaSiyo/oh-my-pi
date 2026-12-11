@@ -25,7 +25,13 @@ import {
 } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import { trackStep } from "../downloads/activity";
-import { CostCapError, type CostGateApi } from "../session/cost-gate";
+import {
+	CostCapError,
+	type CostGateApi,
+	type MeasuredUsage,
+	measuredUsage,
+	sendThroughGate,
+} from "../session/cost-gate";
 import { journalCompletion, type ModelUsageLedger } from "../session/model-usage-journal";
 import { Semaphore } from "../task/parallel";
 import type { Skill } from "./skills";
@@ -138,6 +144,9 @@ export function createSkillDescriptionCompressor(
 				throw error;
 			};
 			const journal = journalCompletion(options.usageLedger, { purpose: options.purpose ?? "skill-description" });
+			const context = { messages: [{ role: "user" as const, content: request, timestamp: Date.now() }] };
+			// Every provider attempt is charged; the reservation settles with their sum.
+			let attempted: MeasuredUsage | undefined;
 			let response: AssistantMessage;
 			try {
 				response = await instrumentedCompleteSimple(

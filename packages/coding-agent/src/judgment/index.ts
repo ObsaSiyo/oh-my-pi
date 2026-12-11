@@ -11,6 +11,7 @@
  * (the session ledger) and one `judgment` telemetry span, so a judgment backed
  * by a chat model is never billed again from its aggregated result.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	admitHookedRequest,
 	forwardRequestFrames,
@@ -74,7 +75,7 @@ import {
 } from "../config/model-resolver";
 import { roleCandidatePool } from "../config/model-roles";
 import type { Settings } from "../config/settings";
-import type { CostGateApi } from "../session/cost-gate";
+import { admitDirectRequest, type CostGateApi, type MeasuredUsage } from "../session/cost-gate";
 import type { JudgmentRecord, JudgmentRecordAnswer } from "../session/session-entries";
 import { isModelUsageLedger, type ModelUsageLedger } from "../session/model-usage-journal";
 import { getTinyLocalModelSpec } from "../tiny/models";
@@ -166,6 +167,9 @@ export function journalJudgmentUsage(manager: Partial<ModelUsageLedger> | undefi
 }
 
 /** One keyword per answer; OpenAI-compatible endpoints reject budgets below 16. */
+/** Usage the current candidate run charged, read by `#report` inside that run. */
+const chargedAttempts = new AsyncLocalStorage<{ usage?: MeasuredUsage }>();
+
 const LOCAL_ANSWER_MAX_TOKENS = 16;
 /** On-device reasoning models need room for the keyword after their `<think>` preamble. */
 const LOCAL_REASONING_MAX_TOKENS = 1024;
@@ -669,6 +673,13 @@ export class ChainJudge implements Judge {
 			// Outside the candidate's failure handling: a refusal ends the judgment.
 			this.#deps.costGate?.admit();
 			await admitHookedRequest(this.#deps.requestHooks, "judgment", candidate.model, signal);
+			const admission = await admitDirectRequest(this.#deps.costGate, candidate.model, {
+				messages: [
+					{ role: "user", content: JSON.stringify({ ...request, images: undefined }), timestamp: Date.now() },
+				],
+			});
+			// Charged attempts this candidate reports; its reservation settles with their sum.
+			const charged: { usage?: MeasuredUsage } = {};
 			const kind = kindOf(candidate);
 			let timeout: AbortSignal | undefined;
 			try {
@@ -687,7 +698,9 @@ export class ChainJudge implements Judge {
 					continue;
 				}
 				compatibleCandidate = true;
-				return await untilAborted(candidateSignal, () => run(judge, kind, candidate.model, prepared));
+				return await chargedAttempts.run(charged, () =>
+					untilAborted(candidateSignal, () => run(judge, kind, candidate.model, prepared)),
+				);
 			} catch (error) {
 				if (signal?.aborted) {
 					throw signal.reason instanceof Error ? signal.reason : new AIError.AbortError("judgment aborted");
@@ -718,6 +731,8 @@ export class ChainJudge implements Judge {
 							? CANDIDATE_TIMEOUT_COOLDOWN_MS
 							: undefined,
 				});
+			} finally {
+				admission?.settle(charged.usage);
 			}
 		}
 		if (requiresImages && !compatibleCandidate && unsupportedCandidate) {
@@ -739,6 +754,14 @@ export class ChainJudge implements Judge {
 		const usage: JudgmentUsage = { purpose: this.#deps.purpose, ...rest };
 		if (questions === undefined || cachedQuestions !== questions) {
 			this.#deps.costGate?.record(usage.usage.cost.total);
+			const charged = chargedAttempts.getStore();
+			if (charged) {
+				const { total } = usage.usage.cost;
+				const tokens = usage.usage.totalTokens;
+				charged.usage = charged.usage
+					? { usd: charged.usage.usd + total, tokens: charged.usage.tokens + tokens }
+					: { usd: total, tokens };
+			}
 			this.#deps.onUsage?.(usage);
 		}
 		recordJudgmentTelemetry(this.#telemetry, {

@@ -30,7 +30,8 @@
  * register on the root's `AsyncJobManager` like any job, so `proc://`, job
  * listings and the TUI see the pool's work without a main-side registry entry.
  */
-import { CostCapError, CostGate } from "../../session/cost-gate";
+import { WorkflowGate } from "../../budget/workflow-gate";
+import { CostCapError, CostGate, type CostGateApi } from "../../session/cost-gate";
 import { ArtifactManager } from "../../session/artifacts";
 import { AgentStorage } from "../../session/agent-storage";
 import { EventBus } from "../../utils/event-bus";
@@ -59,11 +60,16 @@ registerRpcError("CostCapError", message => new CostCapError({ spent: 0, cap: 0,
 /** Listeners and subscriptions workers made on main's gates and buses. */
 let cleanups: PeerCleanups | undefined;
 
-function serveCostGate(peer: WorkerPeer, subscriptions: PeerCleanups): RpcServe<CostGate, CostGateProtocol> {
+function serveCostGate(peer: WorkerPeer, subscriptions: PeerCleanups): RpcServe<CostGateApi, CostGateProtocol> {
 	return {
 		spent: gate => gate.spent,
 		check: gate => gate.check(),
 		record: (gate, cost) => gate.record(cost),
+		reserve: (gate, operationId, bound) =>
+			gate instanceof WorkflowGate ? gate.reserve(operationId, bound) : { admitted: true, linked: false },
+		settle: async (gate, workflowId, operationId, usage) => {
+			if (gate instanceof WorkflowGate) await gate.settle(workflowId, operationId, usage);
+		},
 		watchCap: (gate, listener) => {
 			const stop = subscriptions.track(
 				peer.threadId,
@@ -142,9 +148,9 @@ export const runtimeThreadService: ThreadService = {
 	installMain(peer) {
 		const { link } = peer;
 		const subscriptions = (cleanups ??= new PeerCleanups(SERVICE_NAME));
-		link.exportClass<CostGate, CostGateProtocol>(
+		link.exportClass<CostGateApi, CostGateProtocol>(
 			COST_GATE_KIND,
-			(value): value is CostGate => value instanceof CostGate,
+			(value): value is CostGateApi => value instanceof CostGate || value instanceof WorkflowGate,
 			serveCostGate(peer, subscriptions),
 		);
 		link.exportClass<EventBus, EventBusProtocol>(

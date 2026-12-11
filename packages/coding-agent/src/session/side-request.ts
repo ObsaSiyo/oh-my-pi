@@ -13,7 +13,7 @@ import type { ModelRegistry } from "../config/model-registry";
 import { resolveRoleChain } from "../config/model-resolver";
 import { providerRoleCandidatePool, roleCandidatePool } from "../config/model-roles";
 import type { Settings } from "../config/settings";
-import type { CostGateApi } from "./cost-gate";
+import { type CostGateApi, measuredUsage, sendThroughGate } from "./cost-gate";
 import { cfgProvidersMaxInFlightRequests } from "./settings";
 
 /** The session plumbing every side request runs under. */
@@ -119,7 +119,6 @@ export async function completeSideRequest(
 			continue;
 		}
 		if (!(await modelRegistry.getApiKey(model, sessionId, { signal }))) continue;
-		costGate?.admit();
 		const streamOptions: SimpleStreamOptions = {
 			apiKey: modelRegistry.resolver(model, sessionId),
 			signal,
@@ -130,11 +129,16 @@ export async function completeSideRequest(
 			toolChoice: request.toolChoice,
 			temperature: request.temperature,
 		};
-		const response = await instrumentedCompleteSimple(
-			model,
-			context,
-			options.prepareStreamOptions?.(streamOptions, model.provider) ?? streamOptions,
-			{ telemetry: resolveTelemetry(options.telemetry?.(), sessionId), oneshotKind: request.oneshotKind },
+		const sentOptions = options.prepareStreamOptions?.(streamOptions, model.provider) ?? streamOptions;
+		const response = await sendThroughGate(
+			costGate,
+			{ model, context, options: sentOptions },
+			() =>
+				instrumentedCompleteSimple(model, context, sentOptions, {
+					telemetry: resolveTelemetry(options.telemetry?.(), sessionId),
+					oneshotKind: request.oneshotKind,
+				}),
+			measuredUsage,
 		);
 		costGate?.record(response.usage.cost.total);
 		options.onUsage?.(response, request.prompt);

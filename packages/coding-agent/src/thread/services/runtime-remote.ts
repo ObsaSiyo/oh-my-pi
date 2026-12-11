@@ -4,16 +4,22 @@
  * {@link EventBus}es, {@link ArtifactManager}, and main's {@link AgentStorage}.
  * The main-side halves live in `./runtime`.
  */
+import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessageEventStream, ServiceTier, StoredAuthCredential } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
 import { type ArtifactManagerApi, writeArtifact } from "../../session/artifacts";
 import type { AgentStorageApi, ModelPerfSample, ModelPerfStats } from "../../session/agent-storage";
 import {
 	admitThroughGate,
+	CostCapError,
 	type CostCapRefusal,
 	type CostGateApi,
 	type CostWarningInfo,
+	type MeasuredUsage,
 	meterThroughGate,
+	type RequestAdmission,
+	type RequestContext,
+	type RequestOptions,
 } from "../../session/cost-gate";
 import { EventBus } from "../../utils/event-bus";
 import { type RemoteObject, remoteClass, type RpcMethod } from "../rpc";
@@ -33,6 +39,10 @@ export type CostGateProtocol = {
 	spent: RpcMethod<[], number>;
 	check: RpcMethod<[], CostCapRefusal | undefined>;
 	record: RpcMethod<[cost: number], void>;
+	/** Reserve `bound` against main's workflow envelope; unlinked or plain gates admit without a reservation. */
+	reserve: RpcMethod<[operationId: string, bound: UpperBound], ReserveResult>;
+	/** Settle a reservation {@link reserve} admitted. */
+	settle: RpcMethod<[workflowId: string, operationId: string, usage: MeasuredUsage | undefined], void>;
 	/**
 	 * Subscribe `listener` to `session.maxCost` changes, each carrying whether a cap is set
 	 * afterwards; returns whether one is set now. Main drops the subscription once the listener

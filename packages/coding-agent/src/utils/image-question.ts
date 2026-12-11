@@ -2,7 +2,8 @@ import { instrumentedCompleteSimple, resolveTelemetry } from "@oh-my-pi/pi-agent
 import { admitHookedRequest, forwardRequestFrames } from "../session/request-hooks";
 import { resolvedApiKeyBearer, seedApiKeyResolver } from "@oh-my-pi/pi-ai/auth-retry";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { type Api, type AssistantMessage, completeSimple, type Model, type Usage } from "@oh-my-pi/pi-ai";
+import { type Api, type AssistantMessage, completeSimple, type Context, type Model, type Usage } from "@oh-my-pi/pi-ai";
+import { admitDirectRequest, measuredUsage } from "../session/cost-gate";
 import { prompt } from "@oh-my-pi/pi-utils";
 import { extractTextContent } from "../commit/utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
@@ -168,26 +169,28 @@ export async function askImageQuestion(
 	);
 	const reasoning = toReasoningEffort(resolveThinkingLevelForModel(model, configuredThinking));
 
+	const context: Context = {
+		systemPrompt: [prompt.render(imageQuestionSystemPromptTemplate)],
+		messages: [
+			{
+				role: "user",
+				content: [
+					{ type: "image", data: image.data, mimeType: image.mimeType },
+					{ type: "text", text: question },
+				],
+				timestamp: Date.now(),
+			},
+		],
+	};
 	session.costGate?.admit();
 	await admitHookedRequest(session.requestHooks, "image_question", model, effectiveSignal);
+	const admission = await admitDirectRequest(session.costGate, model, context);
 	const journal = journalCompletion(session.sessionManager, { purpose: "image-question" });
-	let response: AssistantMessage;
+	let response: AssistantMessage | undefined;
 	try {
 		response = await instrumentedCompleteSimple(
 			model,
-			{
-				systemPrompt: [prompt.render(imageQuestionSystemPromptTemplate)],
-				messages: [
-					{
-						role: "user",
-						content: [
-							{ type: "image", data: image.data, mimeType: image.mimeType },
-							{ type: "text", text: question },
-						],
-						timestamp: Date.now(),
-					},
-				],
-			},
+			context,
 			forwardRequestFrames(session.requestHooks, "image_question", model, {
 				apiKey: typeof apiKey === "function" ? seedApiKeyResolver(initialKey, apiKey) : apiKey,
 				signal: effectiveSignal,
@@ -195,9 +198,11 @@ export async function askImageQuestion(
 			}),
 			{ telemetry, oneshotKind: "image_question", completeImpl },
 		);
+		admission?.settle(measuredUsage(response));
 		session.costGate?.record(response.usage.cost.total);
 		journal?.(response, question);
 	} catch (error) {
+		if (response === undefined) admission?.settle(undefined);
 		if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
 			if (timedOut()) throw new ToolError(formatTimeoutMessage());
 		}

@@ -20,6 +20,7 @@ import { isEnoent, logger, prompt } from "@oh-my-pi/pi-utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { resolveRoleSelection } from "../config/model-resolver";
 import type { WritethroughCallback } from "../lsp";
+import { measuredUsage, sendThroughGate } from "../session/cost-gate";
 import { journalCompletion } from "../session/model-usage-journal";
 import type { ToolSession } from "../tools";
 import repairPromptSource from "./auto-repair.md" with { type: "text" };
@@ -399,24 +400,25 @@ export async function attemptEditAutoRepair(options: {
 		});
 		const response = await retryTransientCompletion(
 			async () => {
-				session.costGate?.admit();
-				const attempt = await hookRequest(
-					session.requestHooks,
-					"edit_repair",
-					model,
-					{
-						apiKey: registry.resolver(model, sessionId),
-						sessionId,
-						maxTokens: COMPLETION_MAX_TOKENS,
-						disableReasoning: true,
-						signal,
-					},
-					options =>
-						completeSimple(
+				const context = { messages: [{ role: "user" as const, content: builtPrompt, timestamp: Date.now() }] };
+				const attempt = await sendThroughGate(
+					session.costGate,
+					{ model, context, options: { maxTokens: COMPLETION_MAX_TOKENS } },
+					() =>
+						hookRequest(
+							session.requestHooks,
+							"edit_repair",
 							model,
-							{ messages: [{ role: "user", content: builtPrompt, timestamp: Date.now() }] },
-							options,
+							{
+								apiKey: registry.resolver(model, sessionId),
+								sessionId,
+								maxTokens: COMPLETION_MAX_TOKENS,
+								disableReasoning: true,
+								signal,
+							},
+							options => completeSimple(model, context, options),
 						),
+					measuredUsage,
 				);
 				session.costGate?.record(attempt.usage.cost.total);
 				journal?.(attempt);

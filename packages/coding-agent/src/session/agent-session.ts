@@ -152,6 +152,7 @@ import {
 	type JobNotify,
 	type NotifyBatch,
 } from "../async";
+import { WorkflowGate } from "../budget/workflow-gate";
 import { planParallel } from "../auto-parallel/planner";
 import { classifyAutoPrewalk } from "../auto-prewalk/classifier";
 import { reset as resetCapabilities } from "../capability";
@@ -4632,12 +4633,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return refusal;
 	}
 
-	/** A gate seeded with this session file's recorded spend. */
-	#createCostGate(): CostGate {
-		return new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, (message, info) => {
+	/** A gate seeded with this session file's recorded spend, admitting against its workflow envelope. */
+	#createCostGate(): WorkflowGate {
+		const gate = new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, (message, info) => {
 			this.emitNotice("warning", message, COST_GATE_NOTICE_SOURCE);
 			this.#emitCostWarning(info);
 		});
+		// Requests reserve against the workflow envelope while this session carries a workflow link.
+		return new WorkflowGate(gate, { workflowId: () => this.sessionManager.getWorkflowId() });
 	}
 
 	#emitCostWarning(info: CostWarningInfo): void {

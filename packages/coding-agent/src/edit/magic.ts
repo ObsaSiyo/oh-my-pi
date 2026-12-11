@@ -29,6 +29,7 @@ import { ToolError } from "../tools/tool-errors";
 import { isEnoent, prompt, stableStringifyJson } from "@oh-my-pi/pi-utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { getModelMatchPreferences, resolveModelRoleValue, resolveRoleSelection } from "../config/model-resolver";
+import { measuredUsage, sendThroughGate } from "../session/cost-gate";
 import { journalCompletion } from "../session/model-usage-journal";
 import type { ToolSession } from "../tools";
 import { resolvePlanPath } from "../tools/plan-mode-guard";
@@ -373,29 +374,26 @@ async function resolveApplier(session: ToolSession, signal?: AbortSignal): Promi
 		});
 		const response = await retryTransientCompletion(
 			async () => {
-				session.costGate?.admit();
-				const attempt = await hookRequest(
-					session.requestHooks,
-					"magic_edit",
-					model,
-					{
-						apiKey: registry.resolver(model, sessionId),
-						sessionId,
-						maxTokens: ceiling,
-						reasoning,
-						disableReasoning: reasoning === undefined,
-						signal: combined,
-					},
-					options =>
-						completeSimple(
+				const context = { systemPrompt: [APPLY_SYSTEM_PROMPT], messages, tools };
+				const attempt = await sendThroughGate(
+					session.costGate,
+					{ model, context, options: { maxTokens: ceiling } },
+					() =>
+						hookRequest(
+							session.requestHooks,
+							"magic_edit",
 							model,
 							{
-								systemPrompt: [APPLY_SYSTEM_PROMPT],
-								messages,
-								tools,
+								apiKey: registry.resolver(model, sessionId),
+								sessionId,
+								maxTokens: ceiling,
+								reasoning,
+								disableReasoning: reasoning === undefined,
+								signal: combined,
 							},
-							options,
+							options => completeSimple(model, context, options),
 						),
+					measuredUsage,
 				);
 				session.costGate?.record(attempt.usage.cost.total);
 				journal?.(attempt);

@@ -1,5 +1,5 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import type { Settings } from "../config/settings";
 import { cfgSessionMaxCost, cfgSessionWarnCost } from "./settings";
 
@@ -19,6 +19,8 @@ export interface CostCapRefusal {
 	readonly spent: number;
 	/** The `session.maxCost` cap in USD. */
 	readonly cap: number;
+	/** The gate that refused, when it is not the session cap (e.g. `workflow-envelope`). */
+	readonly gate?: string;
 	readonly message: string;
 }
 
@@ -32,6 +34,26 @@ export class CostCapError extends Error {
 
 function usd(amount: number): string {
 	return `$${amount.toFixed(amount < 0.01 ? 4 : 2)}`;
+}
+
+/** Context and options of one model request, as a {@link StreamFn} receives them. */
+export type RequestContext = Parameters<StreamFn>[1];
+export type RequestOptions = Parameters<StreamFn>[2];
+
+/** Measured usage of a finished operation, in every budget unit. */
+export interface MeasuredUsage {
+	readonly usd: number;
+	readonly tokens: number;
+}
+
+/** Provider-measured usage of `message`. */
+export function measuredUsage(message: AssistantMessage): MeasuredUsage {
+	return { usd: message.usage.cost.total, tokens: message.usage.totalTokens };
+}
+
+/** A request admitted against a reservation; {@link settle} closes it with measured usage (`undefined` when none). */
+export interface RequestAdmission {
+	settle(usage: MeasuredUsage | undefined): void;
 }
 
 /**
@@ -59,12 +81,60 @@ export interface CostGateApi {
 	record(cost: number): void;
 	/** Records the response's cost once the provider finishes producing it. */
 	meter(stream: AssistantMessageEventStream): AssistantMessageEventStream;
+	/**
+	 * Reserves the request's upper bound before it is sent (workflow-linked gates); throws
+	 * {@link CostCapError} when refused. `undefined` result: nothing to settle. Gates without it admit
+	 * through {@link check} alone.
+	 */
+	admitRequest?(
+		model: Parameters<StreamFn>[0],
+		context: RequestContext,
+		options?: RequestOptions,
+	): Promise<RequestAdmission | undefined>;
 }
 
 /** Throws {@link CostCapError} when `gate` refuses the next model request; every {@link CostGateApi.admit} does this. */
 export function admitThroughGate(gate: CostGateApi): void {
 	const refusal = gate.check();
 	if (refusal) throw new CostCapError(refusal);
+}
+
+/**
+ * Admits a request sent outside the guarded stream function: the session cap ({@link CostGateApi.admit}),
+ * then the workflow reservation. Throws {@link CostCapError} when refused; settle the result once sent.
+ */
+export async function admitDirectRequest(
+	gate: CostGateApi | undefined,
+	model: Parameters<StreamFn>[0],
+	context: RequestContext,
+	options?: RequestOptions,
+): Promise<RequestAdmission | undefined> {
+	if (!gate) return undefined;
+	gate.admit();
+	return gate.admitRequest?.(model, context, options);
+}
+
+/**
+ * Sends one direct request through {@link admitDirectRequest} and settles its reservation with
+ * `measure(result)`, or as unknown when `send` throws.
+ */
+export async function sendThroughGate<T>(
+	gate: CostGateApi | undefined,
+	request: { model: Parameters<StreamFn>[0]; context: RequestContext; options?: RequestOptions },
+	send: () => Promise<T>,
+	measure: (result: T) => MeasuredUsage | undefined,
+): Promise<T> {
+	const admission = await admitDirectRequest(gate, request.model, request.context, request.options);
+	if (!admission) return send();
+	let result: T;
+	try {
+		result = await send();
+	} catch (error) {
+		admission.settle(undefined);
+		throw error;
+	}
+	admission.settle(measure(result));
+	return result;
 }
 
 /** Records `stream`'s cost on `gate` once the provider finishes producing it; every {@link CostGateApi.meter} does this. */
@@ -177,7 +247,25 @@ export function guardStreamFn(streamFn: StreamFn, currentGate: () => CostGateApi
 		if (!gate) return streamFn(model, context, options);
 		const refusal = gate.check();
 		if (refusal) return Promise.reject(new CostCapError(refusal));
-		const stream = streamFn(model, context, options);
-		return stream instanceof Promise ? stream.then(sent => gate.meter(sent)) : gate.meter(stream);
+		if (!gate.admitRequest) {
+			const stream = streamFn(model, context, options);
+			return stream instanceof Promise ? stream.then(sent => gate.meter(sent)) : gate.meter(stream);
+		}
+		return gate.admitRequest(model, context, options).then(async admission => {
+			let sent: AssistantMessageEventStream;
+			try {
+				sent = await streamFn(model, context, options);
+			} catch (error) {
+				admission?.settle(undefined);
+				throw error;
+			}
+			if (admission) {
+				sent.result().then(
+					message => admission.settle(measuredUsage(message)),
+					() => admission.settle(undefined),
+				);
+			}
+			return gate.meter(sent);
+		});
 	};
 }
