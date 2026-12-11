@@ -85,13 +85,18 @@ export function formatBudgetSegment(snapshot: BudgetSnapshot): string {
 	return `budget ${fmt(used)}/${fmt(snapshot.ceiling)}${label}${(snapshot.policy ?? "frugal") === "frugal" ? " · frugal" : ""}`;
 }
 
+/** An amount for display: dollars to cents, tokens as whole numbers (never float noise). */
+export function formatBudgetAmount(n: number, unit: string | null | undefined): string {
+	return unit === "tokens" ? `${Math.round(n)}` : `$${n.toFixed(2)}`;
+}
+
 /** Multi-line `/budget show` text. */
 export function describeBudgetSnapshot(s: BudgetSnapshot): string {
-	const unit = s.unit ?? "";
+	const f = (n: number): string => formatBudgetAmount(n, s.unit);
 	const lines = [
 		`Budget ${s.workflowId}: ${s.status}${s.stopReason ? ` (${s.stopReason})` : ""}`,
-		`  policy ${s.policy ?? "frugal"}${(s.policy ?? "frugal") === "frugal" ? " (spend the minimum; the ceiling is a backstop)" : ""} · ${s.ceiling - s.remaining} of ${s.ceiling} ${unit} spent${s.maxLiveCalls !== undefined ? ` · max ${s.maxLiveCalls} live calls` : ""}${s.maxSubagents !== undefined ? ` · max ${s.maxSubagents} subagents` : ""}`,
-		`  ceiling ${s.ceiling} ${unit}, remaining ${s.remaining} ${unit}`,
+		`  policy ${s.policy ?? "frugal"}${(s.policy ?? "frugal") === "frugal" ? " (spend the minimum; the ceiling is a backstop)" : ""} · ${f(s.ceiling - s.remaining)} of ${f(s.ceiling)} spent${s.maxLiveCalls !== undefined ? ` · max ${s.maxLiveCalls} live calls` : ""}${s.maxSubagents !== undefined ? ` · max ${s.maxSubagents} subagents` : ""}`,
+		`  ceiling ${f(s.ceiling)}, remaining ${f(s.remaining)}`,
 		`  reserved ${s.reserved}, measured ${s.measured}, estimated ${s.estimated}, unknown ops ${s.unknown}`,
 		`  provenance ${s.provenance}${s.scope ? `, scope ${s.scope}` : ""}${s.period ? `, from ${s.period.start}${s.period.end ? ` to ${s.period.end}` : ""}` : ""}`,
 	];

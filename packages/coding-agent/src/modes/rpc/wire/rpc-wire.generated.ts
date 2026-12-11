@@ -789,6 +789,9 @@ export interface BudgetSnapshot {
 	/** `stopped`: admission ended on cost. */
 	status: "active" | "stopped" | "closed" | "unknown";
 	stopReason?: string;
+	policy?: "frugal" | "standard";
+	maxLiveCalls?: number;
+	maxSubagents?: number;
 }
 
 export interface ScheduledPromptInfo {

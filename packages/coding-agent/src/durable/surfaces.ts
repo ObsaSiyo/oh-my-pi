@@ -2,6 +2,7 @@
  * Activity surfaces (D13): one status row per bot (state, next wake, budget, last result), the
  * last result read from the bot-tagged automation journal.
  */
+import { formatBudgetAmount } from "../budget/visibility";
 import { formatNumber } from "@oh-my-pi/pi-utils";
 import type { BudgetSnapshot } from "../budget/visibility";
 import { nextCronFire } from "./routines";
@@ -69,7 +70,9 @@ export function formatStatusRow(r: StatusRow): string {
 	const parts = [r.name.padEnd(20), r.state.padEnd(16)];
 	parts.push(`next: ${r.nextWakeAt ? new Date(r.nextWakeAt).toISOString() : "-"}`);
 	parts.push(
-		r.budget ? `budget: ${r.budget.remaining}/${r.budget.ceiling} ${r.budget.unit ?? ""}`.trim() : "budget: -",
+		r.budget
+			? `budget: ${formatBudgetAmount(r.budget.ceiling - r.budget.remaining, r.budget.unit)} / ${formatBudgetAmount(r.budget.ceiling, r.budget.unit)}`
+			: "budget: -",
 	);
 	parts.push(`cost: $${r.usage.cost.toFixed(2)}`, `tokens: ${formatNumber(r.usage.total)}`);
 	if (r.lastResult) parts.push(`last: ${JSON.stringify(r.lastResult.data).slice(0, 80)}`);

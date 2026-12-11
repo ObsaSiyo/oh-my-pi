@@ -122,6 +122,7 @@ export type BotEventType =
 	| "wake_retimed"
 	| "run_start"
 	| "run_end"
+	| "session_file"
 	| "approval_open"
 	| "approval_end"
 	| "memory_write"

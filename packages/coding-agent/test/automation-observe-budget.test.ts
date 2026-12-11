@@ -127,7 +127,7 @@ describe("budget visibility surfaces", () => {
 
 		const settings = effectiveStatusSettings({ preset: "custom", sessionAccent: false });
 		const view = segmentView("budget", { ...corpusStatusFacts(), budget: rpc! }, settings);
-		expect(view?.spans.map(part => part.t).join("")).toBe("budget $1.75/$5.00");
+		expect(view?.spans.map(part => part.t).join("")).toBe("budget $1.75/$5.00 · frugal");
 	});
 
 	it("labels a cost stop as stopped, never completed", async () => {

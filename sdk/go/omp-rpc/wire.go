@@ -3391,8 +3391,11 @@ type BudgetSnapshot struct {
 	Remaining  float64                  `json:"remaining"`
 	Provenance BudgetSnapshotProvenance `json:"provenance"`
 	// `stopped`: admission ended on cost.
-	Status     BudgetSnapshotStatus `json:"status"`
-	StopReason *string              `json:"stopReason,omitempty"`
+	Status       BudgetSnapshotStatus  `json:"status"`
+	StopReason   *string               `json:"stopReason,omitempty"`
+	Policy       *BudgetSnapshotPolicy `json:"policy,omitempty"`
+	MaxLiveCalls *int64                `json:"maxLiveCalls,omitempty"`
+	MaxSubagents *int64                `json:"maxSubagents,omitempty"`
 }
 
 func (v *BudgetSnapshot) UnmarshalJSON(data []byte) error {
@@ -3415,6 +3418,9 @@ func (v *BudgetSnapshot) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("provenance", &out.Provenance)
 	d.required("status", &out.Status)
 	d.optional("stopReason", &out.StopReason)
+	d.optional("policy", &out.Policy)
+	d.optional("maxLiveCalls", &out.MaxLiveCalls)
+	d.optional("maxSubagents", &out.MaxSubagents)
 	if d.err != nil {
 		return d.err
 	}
@@ -3504,6 +3510,26 @@ func (v *BudgetSnapshotStatus) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	return unknownValue("BudgetSnapshotStatus", s)
+}
+
+type BudgetSnapshotPolicy string
+
+const (
+	BudgetSnapshotPolicyFrugal   BudgetSnapshotPolicy = "frugal"
+	BudgetSnapshotPolicyStandard BudgetSnapshotPolicy = "standard"
+)
+
+func (v *BudgetSnapshotPolicy) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetSnapshotPolicy")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetSnapshotPolicy(s); value {
+	case BudgetSnapshotPolicyFrugal, BudgetSnapshotPolicyStandard:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetSnapshotPolicy", s)
 }
 
 type ScheduledPromptInfo struct {

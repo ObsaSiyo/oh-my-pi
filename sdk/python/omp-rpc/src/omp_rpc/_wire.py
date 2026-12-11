@@ -973,6 +973,9 @@ class BudgetSnapshot:
     status: Literal["active", "stopped", "closed", "unknown"]
     """`stopped`: admission ended on cost."""
     stop_reason: str | None = None
+    policy: Literal["frugal", "standard"] | None = None
+    max_live_calls: int | None = None
+    max_subagents: int | None = None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2622,6 +2625,9 @@ def parse_budget_snapshot(value: object, path: str = "BudgetSnapshot") -> Budget
         provenance=required(payload, "provenance", cast('Decoder[Literal["provider-measured", "estimate", "unknown"]]', literal(frozenset({"provider-measured", "estimate", "unknown"}))), path),
         status=required(payload, "status", cast('Decoder[Literal["active", "stopped", "closed", "unknown"]]', literal(frozenset({"active", "stopped", "closed", "unknown"}))), path),
         stop_reason=optional(payload, "stopReason", decode_str, path),
+        policy=optional(payload, "policy", cast('Decoder[Literal["frugal", "standard"]]', literal(frozenset({"frugal", "standard"}))), path),
+        max_live_calls=optional(payload, "maxLiveCalls", decode_int, path),
+        max_subagents=optional(payload, "maxSubagents", decode_int, path),
     )
 
 

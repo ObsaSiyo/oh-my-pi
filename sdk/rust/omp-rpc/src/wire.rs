@@ -3552,6 +3552,12 @@ pub struct BudgetSnapshot {
 	pub status: BudgetSnapshotStatus,
 	#[serde(rename = "stopReason", default, skip_serializing_if = "Option::is_none")]
 	pub stop_reason: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub policy: Option<BudgetSnapshotPolicy>,
+	#[serde(rename = "maxLiveCalls", default, skip_serializing_if = "Option::is_none")]
+	pub max_live_calls: Option<i64>,
+	#[serde(rename = "maxSubagents", default, skip_serializing_if = "Option::is_none")]
+	pub max_subagents: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6566,6 +6572,24 @@ impl BudgetSnapshotStatus {
 			Self::Stopped => "stopped",
 			Self::Closed => "closed",
 			Self::Unknown => "unknown",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetSnapshotPolicy {
+	#[serde(rename = "frugal")]
+	Frugal,
+	#[serde(rename = "standard")]
+	Standard,
+}
+
+impl BudgetSnapshotPolicy {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Frugal => "frugal",
+			Self::Standard => "standard",
 		}
 	}
 }
