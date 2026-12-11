@@ -3355,6 +3355,157 @@ func (v *SessionAiu) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type BudgetPeriod struct {
+	Start string  `json:"start"`
+	End   *string `json:"end,omitempty"`
+}
+
+func (v *BudgetPeriod) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BudgetPeriod", v.decodeFrom)
+}
+
+func (v *BudgetPeriod) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BudgetPeriod
+	d := fieldDecoder{raw: raw, owner: "BudgetPeriod"}
+	d.required("start", &out.Start)
+	d.optional("end", &out.End)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+// The linked workflow budget, from its envelope and ledger.
+type BudgetSnapshot struct {
+	WorkflowID string               `json:"workflowId"`
+	Scope      *BudgetSnapshotScope `json:"scope"`
+	Unit       *BudgetSnapshotUnit  `json:"unit"`
+	Period     *BudgetPeriod        `json:"period"`
+	Ceiling    float64              `json:"ceiling"`
+	Reserved   float64              `json:"reserved"`
+	Measured   float64              `json:"measured"`
+	Estimated  float64              `json:"estimated"`
+	// Operations settled without a measured or estimated amount.
+	Unknown    int64                    `json:"unknown"`
+	Remaining  float64                  `json:"remaining"`
+	Provenance BudgetSnapshotProvenance `json:"provenance"`
+	// `stopped`: admission ended on cost.
+	Status     BudgetSnapshotStatus `json:"status"`
+	StopReason *string              `json:"stopReason,omitempty"`
+}
+
+func (v *BudgetSnapshot) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BudgetSnapshot", v.decodeFrom)
+}
+
+func (v *BudgetSnapshot) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BudgetSnapshot
+	d := fieldDecoder{raw: raw, owner: "BudgetSnapshot"}
+	d.required("workflowId", &out.WorkflowID)
+	d.nullable("scope", &out.Scope)
+	d.nullable("unit", &out.Unit)
+	d.nullable("period", &out.Period)
+	d.required("ceiling", &out.Ceiling)
+	d.required("reserved", &out.Reserved)
+	d.required("measured", &out.Measured)
+	d.required("estimated", &out.Estimated)
+	d.required("unknown", &out.Unknown)
+	d.required("remaining", &out.Remaining)
+	d.required("provenance", &out.Provenance)
+	d.required("status", &out.Status)
+	d.optional("stopReason", &out.StopReason)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type BudgetSnapshotScope string
+
+const (
+	BudgetSnapshotScopeSession    BudgetSnapshotScope = "session"
+	BudgetSnapshotScopeWorkflow   BudgetSnapshotScope = "workflow"
+	BudgetSnapshotScopeChildGroup BudgetSnapshotScope = "child-group"
+)
+
+func (v *BudgetSnapshotScope) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetSnapshotScope")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetSnapshotScope(s); value {
+	case BudgetSnapshotScopeSession, BudgetSnapshotScopeWorkflow, BudgetSnapshotScopeChildGroup:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetSnapshotScope", s)
+}
+
+type BudgetSnapshotUnit string
+
+const (
+	BudgetSnapshotUnitUsd    BudgetSnapshotUnit = "usd"
+	BudgetSnapshotUnitTokens BudgetSnapshotUnit = "tokens"
+)
+
+func (v *BudgetSnapshotUnit) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetSnapshotUnit")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetSnapshotUnit(s); value {
+	case BudgetSnapshotUnitUsd, BudgetSnapshotUnitTokens:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetSnapshotUnit", s)
+}
+
+type BudgetSnapshotProvenance string
+
+const (
+	BudgetSnapshotProvenanceProviderMeasured BudgetSnapshotProvenance = "provider-measured"
+	BudgetSnapshotProvenanceEstimate         BudgetSnapshotProvenance = "estimate"
+	BudgetSnapshotProvenanceUnknown          BudgetSnapshotProvenance = "unknown"
+)
+
+func (v *BudgetSnapshotProvenance) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetSnapshotProvenance")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetSnapshotProvenance(s); value {
+	case BudgetSnapshotProvenanceProviderMeasured, BudgetSnapshotProvenanceEstimate, BudgetSnapshotProvenanceUnknown:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetSnapshotProvenance", s)
+}
+
+type BudgetSnapshotStatus string
+
+const (
+	BudgetSnapshotStatusActive  BudgetSnapshotStatus = "active"
+	BudgetSnapshotStatusStopped BudgetSnapshotStatus = "stopped"
+	BudgetSnapshotStatusClosed  BudgetSnapshotStatus = "closed"
+	BudgetSnapshotStatusUnknown BudgetSnapshotStatus = "unknown"
+)
+
+func (v *BudgetSnapshotStatus) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetSnapshotStatus")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetSnapshotStatus(s); value {
+	case BudgetSnapshotStatusActive, BudgetSnapshotStatusStopped, BudgetSnapshotStatusClosed, BudgetSnapshotStatusUnknown:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetSnapshotStatus", s)
+}
+
 type ScheduledPromptInfo struct {
 	ID   float64 `json:"id"`
 	Text string  `json:"text"`
@@ -9224,6 +9375,13 @@ func (c Commands) AbortBash(ctx context.Context) error {
 func (c Commands) GetSessionStats(ctx context.Context) (SessionStats, error) {
 	var out SessionStats
 	err := c.call(ctx, "get_session_stats", nil, 0, &out)
+	return out, err
+}
+
+// GetBudget sends "get_budget": The linked workflow budget; null while the session has no workflow link.
+func (c Commands) GetBudget(ctx context.Context) (*BudgetSnapshot, error) {
+	var out *BudgetSnapshot
+	err := c.call(ctx, "get_budget", nil, 0, &out)
 	return out, err
 }
 

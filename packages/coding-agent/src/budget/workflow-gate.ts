@@ -21,6 +21,7 @@ import {
 } from "../session/cost-gate";
 import { isAdmissionOpen } from "./decisions";
 import { type BudgetUnit, budgetsDir, readEnvelope } from "./envelope-store";
+import { emitBudgetEvent } from "./events";
 import { BudgetLedger } from "./ledger";
 
 /** Name every workflow-envelope refusal carries. */
@@ -172,13 +173,17 @@ export class WorkflowGate implements CostGateApi {
 		if (workflowId === undefined) return { admitted: true, linked: false };
 		const ledger = new BudgetLedger(workflowId, this.#dir);
 		return withWorkflowLock(workflowId, async () => {
-			const refuse = (reason: string, reserved = 0, ceiling = 0): ReserveResult => ({
-				admitted: false,
-				gate: WORKFLOW_ENVELOPE_GATE,
-				reason: `Budget gate ${WORKFLOW_ENVELOPE_GATE} refused the request for workflow ${workflowId}: ${reason}`,
-				reserved,
-				ceiling,
-			});
+			const refuse = (reason: string, reserved = 0, ceiling = 0): ReserveResult => {
+				const message = `Budget gate ${WORKFLOW_ENVELOPE_GATE} refused the request for workflow ${workflowId}: ${reason}`;
+				emitBudgetEvent({
+					kind: "budget_refused",
+					workflowId,
+					operationId,
+					gate: WORKFLOW_ENVELOPE_GATE,
+					reason: message,
+				});
+				return { admitted: false, gate: WORKFLOW_ENVELOPE_GATE, reason: message, reserved, ceiling };
+			};
 			for (let attempt = 0; attempt < MAX_REVISION_RETRIES; attempt++) {
 				const read = await readEnvelope(workflowId, this.#dir);
 				if (read.state === "unknown")
@@ -210,6 +215,13 @@ export class WorkflowGate implements CostGateApi {
 					at: new Date().toISOString(),
 					revision: envelope.revision,
 				});
+				emitBudgetEvent({
+					kind: "budget_reserve",
+					workflowId,
+					operationId,
+					amount,
+					revision: envelope.revision,
+				});
 				return { admitted: true, linked: true, workflowId, operationId, amount };
 			}
 			return refuse("the budget envelope kept changing during admission.");
@@ -233,6 +245,13 @@ export class WorkflowGate implements CostGateApi {
 			provenance: usage === undefined ? "unknown" : "provider-measured",
 			at: new Date().toISOString(),
 			overrun: Math.max(0, amount - reservedAmount),
+		});
+		emitBudgetEvent({
+			kind: "budget_settle",
+			workflowId,
+			operationId,
+			amount,
+			reason: usage === undefined ? "unknown" : "provider-measured",
 		});
 	}
 

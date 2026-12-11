@@ -16,6 +16,7 @@ import {
 	type WorkflowEnvelope,
 	writeEnvelope,
 } from "./envelope-store";
+import { emitBudgetEvent } from "./events";
 
 export const BUDGET_CREATE_KIND = "budget_create";
 export const BUDGET_RAISE_KIND = "budget_raise";
@@ -86,6 +87,12 @@ export async function createEnvelope(
 	};
 	await writeEnvelope(envelope, dir);
 	session.linkWorkflow(spec.workflowId);
+	emitBudgetEvent({
+		kind: "budget_revised",
+		workflowId: envelope.workflowId,
+		revision: envelope.revision,
+		reason: "created",
+	});
 	return envelope;
 }
 
@@ -105,19 +112,29 @@ export async function raiseEnvelope(
 		throw new Error(`New ceiling ${ceiling} does not raise the current ceiling ${current.envelope.ceiling}`);
 	}
 	spend(approvals, proof, BUDGET_RAISE_KIND);
-	return reviseEnvelope(
+	const envelope = await reviseEnvelope(
 		workflowId,
 		current.envelope.revision,
 		{ ceiling, status: "active", approvedAt: new Date().toISOString(), approvedBy: proof.approvalId },
 		dir,
 	);
+	emitBudgetEvent({
+		kind: "budget_revised",
+		workflowId,
+		revision: envelope.revision,
+		amount: ceiling,
+		reason: "raised",
+	});
+	return envelope;
 }
 
 /** Close an envelope: no new work is admitted against it. */
 export async function closeEnvelope(workflowId: string, dir: string = budgetsDir()): Promise<WorkflowEnvelope> {
 	const current = await readEnvelope(workflowId, dir);
 	if (current.state !== "known") throw new Error(`Budget envelope ${workflowId} is ${current.reason}`);
-	return reviseEnvelope(workflowId, current.envelope.revision, { status: "closed" }, dir);
+	const envelope = await reviseEnvelope(workflowId, current.envelope.revision, { status: "closed" }, dir);
+	emitBudgetEvent({ kind: "budget_revised", workflowId, revision: envelope.revision, reason: "closed" });
+	return envelope;
 }
 
 export function showEnvelope(workflowId: string, dir: string = budgetsDir()): Promise<EnvelopeRead> {

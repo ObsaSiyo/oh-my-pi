@@ -27,7 +27,9 @@ import { getNextTimeBasedPricingTransition, getTimeBasedPricingPeriod } from "@o
 import type { ModelCost } from "@oh-my-pi/pi-catalog/types";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { type Accessor, computed, type Signal, signal } from "@oh-my-pi/pi-tui";
-import { getActiveProfile, getProjectDir } from "@oh-my-pi/pi-utils";
+import { getActiveProfile, getProjectDir, logger } from "@oh-my-pi/pi-utils";
+import { onBudgetEvent } from "../../budget/events";
+import { type BudgetSnapshot, budgetSnapshot } from "../../budget/visibility";
 import type { AgentViewSession } from "../../session/agent-session-handle";
 import { type AiuTotals, sessionAiu } from "../../session/aiu-billing";
 import { latestJobWidget } from "../../tools/details/job-widget";
@@ -145,6 +147,7 @@ export class SessionStatusLine implements StatusLineModel {
 	readonly #autoCompact = signal(true);
 	readonly #vcs = signal<VcsSnapshot | undefined>(undefined);
 	readonly #quota = signal<StatusFacts["quota"]>(undefined);
+	readonly #budget = signal<BudgetSnapshot | undefined>(undefined);
 
 	#session: StatusSession;
 	#focusedAgentId: string | undefined;
@@ -603,6 +606,23 @@ export class SessionStatusLine implements StatusLineModel {
 		return timer;
 	}
 
+	/** Re-read the linked workflow's budget for the `budget` segment; unlinked sessions show none. */
+	#refreshBudget(): void {
+		const session = this.#session;
+		const manager = session.sessionManager as { getWorkflowId?(): string | undefined };
+		const workflowId = manager.getWorkflowId?.();
+		if (!workflowId) {
+			this.#budget.set(undefined);
+			return;
+		}
+		budgetSnapshot(workflowId).then(
+			snapshot => {
+				if (!this.#disposed && this.#session === session) this.#budget.set(snapshot);
+			},
+			(error: unknown) => logger.warn("budget snapshot failed", { workflowId, error: String(error) }),
+		);
+	}
+
 	#attach(session: AgentViewSession): void {
 		this.#unsubscribe?.();
 		const unsubscribeEvents = session.subscribe(event => {
@@ -626,11 +646,14 @@ export class SessionStatusLine implements StatusLineModel {
 		const unsubscribeSpeculation = session.subscribeSpeculationState?.(() => {
 			this.#queueBump("session");
 		});
+		const unsubscribeBudget = onBudgetEvent(() => this.#refreshBudget());
 		this.#unsubscribe = () => {
+			unsubscribeBudget();
 			unsubscribeSpeculation?.();
 			unsubscribeRunState();
 			unsubscribeEvents();
 		};
+		this.#refreshBudget();
 		this.#quota.set(undefined);
 		this.#usageKey = "";
 	}
@@ -822,6 +845,7 @@ export class SessionStatusLine implements StatusLineModel {
 			...(this.#awaiting() ? { awaitingAnswer: true } : {}),
 			...(this.#focusedAgentId === undefined ? { treePosition: this.#treePosition() } : {}),
 			...(this.#quota() ? { quota: this.#quota() } : {}),
+			...(this.#budget() ? { budget: this.#budget() } : {}),
 			hooks: [...this.#hooks()].sort(([a], [b]) => a.localeCompare(b)).map(([, text]) => text),
 		};
 	}

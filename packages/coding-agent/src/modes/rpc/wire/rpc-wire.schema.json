@@ -694,6 +694,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_budget",
+				"doc": "The linked workflow budget; null while the session has no workflow link.",
+				"params": null,
+				"result": "BudgetSnapshot",
+				"nullable": true,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_session_lease",
 				"doc": "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
 				"params": "GetSessionLeaseParams",
@@ -3621,6 +3632,122 @@
 				"nano",
 				"unknownCalls"
 			]
+		},
+		"BudgetPeriod": {
+			"type": "object",
+			"properties": {
+				"start": {
+					"type": "string"
+				},
+				"end": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"start"
+			]
+		},
+		"BudgetSnapshot": {
+			"type": "object",
+			"properties": {
+				"workflowId": {
+					"type": "string"
+				},
+				"scope": {
+					"anyOf": [
+						{
+							"enum": [
+								"session",
+								"workflow",
+								"child-group"
+							],
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"unit": {
+					"anyOf": [
+						{
+							"enum": [
+								"usd",
+								"tokens"
+							],
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"period": {
+					"anyOf": [
+						{
+							"$ref": "#/$defs/BudgetPeriod"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"ceiling": {
+					"type": "number"
+				},
+				"reserved": {
+					"type": "number"
+				},
+				"measured": {
+					"type": "number"
+				},
+				"estimated": {
+					"type": "number"
+				},
+				"unknown": {
+					"type": "integer",
+					"description": "Operations settled without a measured or estimated amount."
+				},
+				"remaining": {
+					"type": "number"
+				},
+				"provenance": {
+					"enum": [
+						"provider-measured",
+						"estimate",
+						"unknown"
+					],
+					"type": "string"
+				},
+				"status": {
+					"enum": [
+						"active",
+						"stopped",
+						"closed",
+						"unknown"
+					],
+					"type": "string",
+					"description": "`stopped`: admission ended on cost."
+				},
+				"stopReason": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"workflowId",
+				"scope",
+				"unit",
+				"period",
+				"ceiling",
+				"reserved",
+				"measured",
+				"estimated",
+				"unknown",
+				"remaining",
+				"provenance",
+				"status"
+			],
+			"description": "The linked workflow budget, from its envelope and ledger."
 		},
 		"ScheduledPromptInfo": {
 			"type": "object",

@@ -767,6 +767,30 @@ export interface SessionAiu {
 	unknownCalls: number;
 }
 
+export interface BudgetPeriod {
+	start: string;
+	end?: string;
+}
+
+/** The linked workflow budget, from its envelope and ledger. */
+export interface BudgetSnapshot {
+	workflowId: string;
+	scope: "session" | "workflow" | "child-group" | null;
+	unit: "usd" | "tokens" | null;
+	period: BudgetPeriod | null;
+	ceiling: number;
+	reserved: number;
+	measured: number;
+	estimated: number;
+	/** Operations settled without a measured or estimated amount. */
+	unknown: number;
+	remaining: number;
+	provenance: "provider-measured" | "estimate" | "unknown";
+	/** `stopped`: admission ended on cost. */
+	status: "active" | "stopped" | "closed" | "unknown";
+	stopReason?: string;
+}
+
 export interface ScheduledPromptInfo {
 	id: number;
 	text: string;
@@ -2259,6 +2283,7 @@ export interface RpcWireCommands {
 	bash: { params: BashParams; result: BashResult };
 	abort_bash: { params: undefined; result: undefined };
 	get_session_stats: { params: undefined; result: SessionStats };
+	get_budget: { params: undefined; result: BudgetSnapshot | null };
 	get_session_lease: { params: GetSessionLeaseParams; result: GetSessionLeaseResult };
 	schedule_list: { params: undefined; result: ScheduleListResult };
 	schedule_add: { params: ScheduleAddParams; result: ScheduledPromptInfo };

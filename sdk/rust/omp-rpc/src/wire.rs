@@ -3523,6 +3523,38 @@ pub struct SessionAiu {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetPeriod {
+	pub start: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub end: Option<String>,
+}
+
+/// The linked workflow budget, from its envelope and ledger.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetSnapshot {
+	#[serde(rename = "workflowId")]
+	pub workflow_id: String,
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub scope: Option<BudgetSnapshotScope>,
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub unit: Option<BudgetSnapshotUnit>,
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub period: Option<BudgetPeriod>,
+	pub ceiling: f64,
+	pub reserved: f64,
+	pub measured: f64,
+	pub estimated: f64,
+	/// Operations settled without a measured or estimated amount.
+	pub unknown: i64,
+	pub remaining: f64,
+	pub provenance: BudgetSnapshotProvenance,
+	/// `stopped`: admission ended on cost.
+	pub status: BudgetSnapshotStatus,
+	#[serde(rename = "stopReason", default, skip_serializing_if = "Option::is_none")]
+	pub stop_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledPromptInfo {
 	pub id: f64,
 	pub text: String,
@@ -6442,6 +6474,90 @@ impl JobInfoStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetSnapshotScope {
+	#[serde(rename = "session")]
+	Session,
+	#[serde(rename = "workflow")]
+	Workflow,
+	#[serde(rename = "child-group")]
+	ChildGroup,
+}
+
+impl BudgetSnapshotScope {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Session => "session",
+			Self::Workflow => "workflow",
+			Self::ChildGroup => "child-group",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetSnapshotUnit {
+	#[serde(rename = "usd")]
+	Usd,
+	#[serde(rename = "tokens")]
+	Tokens,
+}
+
+impl BudgetSnapshotUnit {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Usd => "usd",
+			Self::Tokens => "tokens",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetSnapshotProvenance {
+	#[serde(rename = "provider-measured")]
+	ProviderMeasured,
+	#[serde(rename = "estimate")]
+	Estimate,
+	#[serde(rename = "unknown")]
+	Unknown,
+}
+
+impl BudgetSnapshotProvenance {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ProviderMeasured => "provider-measured",
+			Self::Estimate => "estimate",
+			Self::Unknown => "unknown",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetSnapshotStatus {
+	#[serde(rename = "active")]
+	Active,
+	#[serde(rename = "stopped")]
+	Stopped,
+	#[serde(rename = "closed")]
+	Closed,
+	#[serde(rename = "unknown")]
+	Unknown,
+}
+
+impl BudgetSnapshotStatus {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Active => "active",
+			Self::Stopped => "stopped",
+			Self::Closed => "closed",
+			Self::Unknown => "unknown",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LogoutAccountType {
 	#[serde(rename = "api_key")]
 	ApiKey,
@@ -7735,6 +7851,23 @@ impl Command for GetSessionStatsCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<SessionStats>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// The linked workflow budget; null while the session has no workflow link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetBudgetCommand {}
+
+impl Command for GetBudgetCommand {
+	const NAME: &'static str = "get_budget";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = Option<BudgetSnapshot>;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		match data {
+			None | Some(Value::Null) => Ok(None),
+			Some(value) => serde_json::from_value::<BudgetSnapshot>(value).map(Some),
+		}
 	}
 }
 

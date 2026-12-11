@@ -7,7 +7,11 @@ import type { ApprovalOutcome, ObservationContext } from "../src/automation/obse
 import { ApprovalRegistry } from "../src/automation/observe-control";
 import { ObservationJournal } from "../src/automation/observation";
 import { BUDGET_CREATE_KIND, createEnvelope, showEnvelope } from "../src/budget/decisions";
+import { BudgetLedger } from "../src/budget/ledger";
+import { type BudgetSnapshot, linkedBudgetSnapshot } from "../src/budget/visibility";
 import type { AgentSession } from "../src/session/agent-session";
+import { effectiveStatusSettings, segmentView } from "../src/ui/status/segments";
+import { corpusStatusFacts } from "./ui/status/fixture";
 
 let dir: string;
 
@@ -68,5 +72,51 @@ describe("budget endpoint ops", () => {
 			ok: true,
 			value: { workflowId: "wf-1", state: "known", envelope: { revision: 2 } },
 		});
+	});
+});
+
+describe("budget visibility surfaces", () => {
+	it("automation status, get_budget and the status-line segment report the same ledger numbers", async () => {
+		const { module } = await setup("approved");
+		const ledger = new BudgetLedger("wf-1", dir);
+		const at = new Date().toISOString();
+		await ledger.append({ kind: "reserve", operationId: "a", amount: 1.5, at, revision: 1 });
+		await ledger.append({
+			kind: "settle",
+			operationId: "a",
+			amount: 1.25,
+			provenance: "provider-measured",
+			at,
+			overrun: 0,
+		});
+		await ledger.append({ kind: "reserve", operationId: "b", amount: 0.5, at, revision: 1 });
+
+		await module.refresh();
+		const status = module.status!().budget as BudgetSnapshot;
+		const rpc = await linkedBudgetSnapshot({ getWorkflowId: () => "wf-1" }, dir);
+		expect(rpc).toEqual(status);
+		expect(status).toMatchObject({
+			ceiling: 5,
+			reserved: 0.5,
+			measured: 1.25,
+			estimated: 0,
+			unknown: 0,
+			remaining: 3.25,
+			provenance: "provider-measured",
+			status: "active",
+		});
+		expect(JSON.stringify(status)).not.toContain("approval");
+
+		const settings = effectiveStatusSettings({ preset: "custom", sessionAccent: false });
+		const view = segmentView("budget", { ...corpusStatusFacts(), budget: rpc! }, settings);
+		expect(view?.spans.map(part => part.t).join("")).toBe("budget $1.75/$5.00");
+	});
+
+	it("labels a cost stop as stopped, never completed", async () => {
+		const { module } = await setup("approved");
+		const at = new Date().toISOString();
+		await new BudgetLedger("wf-1", dir).append({ kind: "reserve", operationId: "a", amount: 5, at, revision: 1 });
+		const snapshot = await module.refresh();
+		expect(snapshot).toMatchObject({ status: "stopped", stopReason: "budget_exhausted", remaining: 0 });
 	});
 });

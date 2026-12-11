@@ -132,6 +132,7 @@ import type { DialogKind as HookDialogKind, DialogState as HookDialogState } fro
 import { ApprovalRegistry, type DialogOutcome } from "../automation/observe-control";
 import { ObservationJournal } from "../automation/observation";
 import { runBudgetCommand } from "../budget/budget-command";
+import { reportInterruptedOperations } from "../budget/visibility";
 import { cfgAutomationLocalEndpoint } from "../automation/settings";
 import type { TranscriptEntryLike } from "../session/transcript/transcript-entry";
 import type { BashExecutionMessage, PythonExecutionMessage } from "../session/transcript/messages";
@@ -2620,6 +2621,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#eventBusUnsubscribers.push(this.#runScheduledPrompts());
 		if (cfgAutomationLocalEndpoint.get(this.session.settings)) this.setAutomationEndpointEnabled(true);
 		this.#eventBusUnsubscribers.push(() => this.setAutomationEndpointEnabled(false));
+		this.#reportInterruptedBudgetOperations();
 
 		this.#eventBusUnsubscribers.push(
 			this.session.subscribe(event => {
@@ -3166,6 +3168,22 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#syncLoopModeStatus();
 	}
 
+	/** Session start on a linked workflow: say which reservations a previous process left open. */
+	#reportInterruptedBudgetOperations(): void {
+		const workflowId = this.sessionManager.getWorkflowId();
+		if (!workflowId) return;
+		reportInterruptedOperations(workflowId).then(
+			open => {
+				if (open.length > 0) {
+					this.showWarning(
+						`Budget ${workflowId}: ${open.length} operation(s) interrupted by a previous process stay reserved (${open.join(", ")})`,
+					);
+				}
+			},
+			(error: unknown) => logger.warn("budget reconcile failed", { workflowId, error: String(error) }),
+		);
+	}
+
 	/** Approvals for `/budget` when no automation endpoint runs (which has its own registry). */
 	#budgetApprovals: ApprovalRegistry | undefined;
 
@@ -3179,7 +3197,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			{
 				approvals,
 				sessionManager: this.sessionManager,
-				confirm: (title, message, signal) => this.#extensionUiController.showHookConfirm(title, message, { signal }),
+				confirm: (title, message, signal) =>
+					this.#extensionUiController.showHookConfirm(title, message, { signal }),
 				showStatus: message => this.showStatus(message),
 				showError: message => this.showError(message),
 			},

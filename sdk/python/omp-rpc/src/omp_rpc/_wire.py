@@ -950,6 +950,32 @@ class SessionAiu:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class BudgetPeriod:
+    start: str
+    end: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class BudgetSnapshot:
+    """The linked workflow budget, from its envelope and ledger."""
+    workflow_id: str
+    scope: Literal["session", "workflow", "child-group"] | None
+    unit: Literal["usd", "tokens"] | None
+    period: BudgetPeriod | None
+    ceiling: float
+    reserved: float
+    measured: float
+    estimated: float
+    unknown: int
+    """Operations settled without a measured or estimated amount."""
+    remaining: float
+    provenance: Literal["provider-measured", "estimate", "unknown"]
+    status: Literal["active", "stopped", "closed", "unknown"]
+    """`stopped`: admission ended on cost."""
+    stop_reason: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class ScheduledPromptInfo:
     id: float
     text: str
@@ -2561,6 +2587,33 @@ def parse_session_aiu(value: object, path: str = "SessionAiu") -> SessionAiu:
     )
 
 
+def parse_budget_period(value: object, path: str = "BudgetPeriod") -> BudgetPeriod:
+    payload = expect_object(value, path)
+    return BudgetPeriod(
+        start=required(payload, "start", decode_str, path),
+        end=optional(payload, "end", decode_str, path),
+    )
+
+
+def parse_budget_snapshot(value: object, path: str = "BudgetSnapshot") -> BudgetSnapshot:
+    payload = expect_object(value, path)
+    return BudgetSnapshot(
+        workflow_id=required(payload, "workflowId", decode_str, path),
+        scope=required(payload, "scope", nullable(cast('Decoder[Literal["session", "workflow", "child-group"]]', literal(frozenset({"session", "workflow", "child-group"})))), path),
+        unit=required(payload, "unit", nullable(cast('Decoder[Literal["usd", "tokens"]]', literal(frozenset({"usd", "tokens"})))), path),
+        period=required(payload, "period", nullable(parse_budget_period), path),
+        ceiling=required(payload, "ceiling", decode_float, path),
+        reserved=required(payload, "reserved", decode_float, path),
+        measured=required(payload, "measured", decode_float, path),
+        estimated=required(payload, "estimated", decode_float, path),
+        unknown=required(payload, "unknown", decode_int, path),
+        remaining=required(payload, "remaining", decode_float, path),
+        provenance=required(payload, "provenance", cast('Decoder[Literal["provider-measured", "estimate", "unknown"]]', literal(frozenset({"provider-measured", "estimate", "unknown"}))), path),
+        status=required(payload, "status", cast('Decoder[Literal["active", "stopped", "closed", "unknown"]]', literal(frozenset({"active", "stopped", "closed", "unknown"}))), path),
+        stop_reason=optional(payload, "stopReason", decode_str, path),
+    )
+
+
 def parse_scheduled_prompt_info(value: object, path: str = "ScheduledPromptInfo") -> ScheduledPromptInfo:
     payload = expect_object(value, path)
     return ScheduledPromptInfo(
@@ -4163,6 +4216,12 @@ class WireClient:
         params: dict[str, object] = {}
         return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
 
+    def get_budget(self) -> BudgetSnapshot | None:
+        """The linked workflow budget; null while the session has no workflow link."""
+        params: dict[str, object] = {}
+        data = self._command("get_budget", params)
+        return None if data is None else parse_budget_snapshot(data, "get_budget")
+
     def get_session_lease(self, session_ids: Sequence[str]) -> GetSessionLeaseResult:
         """Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed."""
         params: dict[str, object] = {}
@@ -4622,6 +4681,8 @@ __all__ = [
     "BtwHistoryTurn",
     "BtwRecordEvent",
     "BtwStatus",
+    "BudgetPeriod",
+    "BudgetSnapshot",
     "CacheWarmingEndEvent",
     "CacheWarmingMethod",
     "CacheWarmingMode",
@@ -4840,6 +4901,8 @@ __all__ = [
     "parse_btw_history_record",
     "parse_btw_history_turn",
     "parse_btw_record_event",
+    "parse_budget_period",
+    "parse_budget_snapshot",
     "parse_cache_warming_end_event",
     "parse_cache_warming_start_event",
     "parse_cancel_ui_request",

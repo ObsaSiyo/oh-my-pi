@@ -16,6 +16,7 @@ import type {
 	ThinkingContent,
 	ToolExample,
 } from "@oh-my-pi/pi-ai";
+import type { BudgetSnapshot } from "../../budget/visibility";
 import type { BashResult } from "../../exec/bash-executor";
 import type { ContextUsage } from "../../extensibility/extensions/types";
 import type { HookEvent } from "../../extensibility/hook-events";
@@ -168,6 +169,7 @@ export type RpcCommand =
 
 	// Session
 	| { id?: string; type: "get_session_stats" }
+	| { id?: string; type: "get_budget" }
 	| { id?: string; type: "get_session_lease"; sessionIds: string[] }
 	| { id?: string; type: "schedule_list" }
 	| { id?: string; type: "schedule_add"; prompt: string; when: string }
@@ -687,6 +689,7 @@ export type RpcResponse =
 
 	// Session
 	| { id?: string; type: "response"; command: "get_session_stats"; success: true; data: SessionStats }
+	| { id?: string; type: "response"; command: "get_budget"; success: true; data: BudgetSnapshot | null }
 	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
 	| {
 			id?: string;

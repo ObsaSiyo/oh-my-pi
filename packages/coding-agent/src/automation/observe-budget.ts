@@ -1,28 +1,55 @@
 /**
  * Budget ops: `budget_show` reads the session's workflow envelope; `budget_raise` raises its
  * ceiling only after the person at the host approves it. The endpoint never raises on its own.
+ *
+ * Budget events (reserve, settle, refuse, revise) are journaled as they happen, and `status`
+ * carries `observation.budget`: the linked workflow's {@link BudgetSnapshot}, re-read after
+ * every budget event and on each `budget_show`.
  */
+import { logger } from "@oh-my-pi/pi-utils";
 import { BUDGET_RAISE_KIND, describeEnvelope, raiseEnvelope, showEnvelope } from "../budget/decisions";
+import { onBudgetEvent } from "../budget/events";
+import { type BudgetSnapshot, budgetSnapshot, linkedBudgetSnapshot } from "../budget/visibility";
 import type { ObservationContext, ObservationModule } from "./observe-context";
 import type { ApprovalRegistry } from "./observe-control";
+
+export interface BudgetObservationModule extends ObservationModule {
+	/** Re-read the linked workflow's snapshot that `status` reports; resolves once it is current. */
+	refresh(): Promise<BudgetSnapshot | null>;
+}
 
 export function createBudgetObservation(
 	ctx: ObservationContext,
 	approvals: ApprovalRegistry,
 	dir?: string,
-): ObservationModule {
+): BudgetObservationModule {
 	const workflowOf = (args: Record<string, unknown>): string | undefined =>
 		typeof args.workflowId === "string" && args.workflowId.length > 0
 			? args.workflowId
 			: ctx.session().sessionManager.getWorkflowId();
+	let snapshot: BudgetSnapshot | null = null;
+	const refresh = async (): Promise<BudgetSnapshot | null> => {
+		snapshot = await linkedBudgetSnapshot(ctx.session().sessionManager, dir);
+		return snapshot;
+	};
+	const refreshInBackground = (): void => {
+		refresh().catch(error => logger.warn("budget snapshot failed", { error: String(error) }));
+	};
 	return {
+		refresh,
+		status: () => ({ budget: snapshot }),
 		ops: {
 			budget_show: {
 				handler: async args => {
 					const workflowId = workflowOf(args);
 					if (!workflowId) return { ok: false, error: "not_found", message: "No workflow budget is linked" };
 					const read = await showEnvelope(workflowId, dir);
-					return { ok: true, value: { workflowId, ...read, summary: describeEnvelope(workflowId, read) } };
+					const current = await budgetSnapshot(workflowId, dir);
+					if (workflowId === ctx.session().sessionManager.getWorkflowId()) snapshot = current;
+					return {
+						ok: true,
+						value: { workflowId, ...read, snapshot: current, summary: describeEnvelope(workflowId, read) },
+					};
 				},
 			},
 			budget_raise: {
@@ -55,11 +82,22 @@ export function createBudgetObservation(
 						);
 						return { ok: true, value: { envelope, approvalId } };
 					} catch (error) {
-						return { ok: false, error: "denied", message: error instanceof Error ? error.message : String(error) };
+						return {
+							ok: false,
+							error: "denied",
+							message: error instanceof Error ? error.message : String(error),
+						};
 					}
 				},
 			},
 		},
-		attach: () => () => {},
+		attach: () => {
+			refreshInBackground();
+			return onBudgetEvent(event => {
+				const { kind, ...data } = event;
+				ctx.journal.emit(kind, data, event.operationId ? { requestId: event.operationId } : undefined);
+				refreshInBackground();
+			});
+		},
 	};
 }

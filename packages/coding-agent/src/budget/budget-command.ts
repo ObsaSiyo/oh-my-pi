@@ -16,6 +16,7 @@ import {
 	showEnvelope,
 } from "./decisions";
 import type { BudgetUnit } from "./envelope-store";
+import { budgetSnapshot, describeBudgetSnapshot } from "./visibility";
 
 export const BUDGET_USAGE = "Usage: /budget create <ceiling> [usd|tokens] | raise <ceiling> | close | show";
 
@@ -50,7 +51,7 @@ export async function runBudgetCommand(host: BudgetCommandHost, args: string): P
 		switch (action) {
 			case "show": {
 				if (!linked) return host.showStatus("No workflow budget is linked to this session");
-				return host.showStatus(describeEnvelope(linked, await showEnvelope(linked)));
+				return host.showStatus(describeBudgetSnapshot(await budgetSnapshot(linked)));
 			}
 			case "create": {
 				const ceiling = Number(rest[0]);

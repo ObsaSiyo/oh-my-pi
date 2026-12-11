@@ -29,6 +29,7 @@ export const STATUS_LINE_SEGMENT_IDS = [
 	"stream",
 	"vim",
 	"tree",
+	"budget",
 ] as const;
 
 /** One identifier from the supported status-line segment catalog. */

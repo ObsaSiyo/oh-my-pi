@@ -9,6 +9,7 @@ import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
 import type { TspSpan, TspTone } from "@oh-my-pi/pi-wire";
 import type { StatusLineSegmentId } from "../../config/status-line-schema";
+import { formatBudgetSegment } from "../../budget/visibility";
 import { STATUS_LINE_PRESETS } from "../../modes/view-model/status-line/presets";
 import type { StatusLineSegmentOptions, StatusLineSettings } from "../../modes/view-model/status-line/types";
 import { sanitizeStatusText } from "../../modes/view-model/chrome/shared";
@@ -847,6 +848,19 @@ export function segmentView(
 			return vimSeg(input);
 		case "tree":
 			return treeSeg(input);
+		case "budget": {
+			const budget = facts.budget;
+			if (!budget) return null;
+			const text = formatBudgetSegment(budget);
+			const tone = budget.status === "active" ? "statusLineCost" : "warning";
+			return view(
+				input,
+				[span(text, tone)],
+				[{ t: text, s: tone }],
+				undefined,
+				budget.status === "active" ? undefined : "warning",
+			);
+		}
 		default:
 			return null;
 	}
