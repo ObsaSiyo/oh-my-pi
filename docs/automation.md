@@ -475,3 +475,7 @@ Anyone who can read this directory can read your bots' memory and inbox; keep yo
 | Inbox item | title 200, effect 4000 characters |
 | HTTP | 60 requests/minute per token, 64 KiB body |
 | Audit retention | 90 days, 64 MiB of exports |
+
+## Upgrading omp while bots run
+
+The shared daemon re-execs into a newer build when a newer client connects. It declines (`busy`) while any unit has work in flight, including a supervised bot run, and the newer client asks again with backoff, so an install never interrupts a run. Bot children also survive a re-exec that does happen (idle supervisor); only runs cut mid-request were affected. This holds the upgrade rather than reconnecting the child: I could not reproduce the child's exit without its live logs, and holding is safe for every unit kind.

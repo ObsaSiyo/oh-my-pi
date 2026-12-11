@@ -430,6 +430,11 @@ class Daemon {
 			});
 			return { reexec: false, reason: "busy" };
 		}
+		// A unit mid-work (a supervised bot run, a held lock) would lose it to the re-exec: the client re-asks later.
+		if (this.#units.anyBusy()) {
+			logger.warn("Daemon upgrade deferred: a unit has work in flight", { build: daemonBuildId(), client: hello.client.build });
+			return { reexec: false, reason: "busy" };
+		}
 		this.#closing = true;
 		return { reexec: true };
 	}

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { IpcConnection } from "@oh-my-pi/pi-natives";
+import { DaemonMutex } from "../../src/daemon/modules/mutex";
 import { closeDaemonClient, daemonClient, probeDaemon } from "../../src/daemon/client";
 import { daemonEndpoint, daemonTokenPath, unitLogDir } from "../../src/daemon/paths";
 import {
@@ -140,6 +141,26 @@ function ticks(text: string): number[] {
 async function lastTick(client: DaemonClient, id: string): Promise<number> {
 	return ticks(await logText(client, id)).at(-1) ?? 0;
 }
+
+it("declines an upgrade as busy while a unit has in-flight work, so a run is never cut off", async () => {
+	const holder = await daemonClient();
+	harness.track(holder.welcome.daemon.pid);
+	const mutex = new DaemonMutex("upgrade-hold");
+	const release = await mutex.lock("held");
+	const newer = await wireClient("999.0.0+1");
+	try {
+		expect(await newer.request({ op: "upgrade" })).toEqual({ reexec: false, reason: "busy" });
+		release();
+		await waitFor(async () => {
+			const result = (await newer.request({ op: "upgrade" })) as { reexec: boolean; reason?: string };
+			if (!result.reexec) expect(result.reason).toBe("busy");
+			return result.reexec;
+		}, "the daemon to accept the upgrade once the unit is idle");
+		await newer.closed;
+	} finally {
+		newer.close();
+	}
+});
 
 it("declines an upgrade as busy while a touch route is open, and accepts it once the route closes", async () => {
 	const route = await openDaemonTouch("step");

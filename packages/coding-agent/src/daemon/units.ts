@@ -1750,6 +1750,12 @@ export class UnitTable {
 		this.#emit(entry);
 	}
 
+	/** Whether any unit has in-flight work (a bot run, a queued lock, a call) that a re-exec would cut off. */
+	anyBusy(): boolean {
+		for (const entry of this.#units.values()) if (!isTerminal(entry.snapshot.state) && this.#busy(entry)) return true;
+		return false;
+	}
+
 	#busy(entry: UnitEntry): boolean {
 		const runtime = entry.moduleRuntime;
 		if (!runtime) return false;
