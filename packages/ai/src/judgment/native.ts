@@ -196,8 +196,8 @@ export interface NativeJudgeConnection {
 	/** Static headers attached to judgment requests (e.g. proxy routing, gateway auth). */
 	headers?: Record<string, string>;
 	fetch?: FetchImpl;
-	/** Called with each successful response's parsed JSON body (once per request or chunk), e.g. to trace it. */
-	onResponse?: (payload: unknown) => void;
+	/** Called with each successful response's parsed JSON body (once per request or chunk) and the request payload that produced it, e.g. to trace both. */
+	onResponse?: (payload: unknown, request: unknown) => void;
 }
 
 export interface NativeJudgeOptions extends NativeJudgeConnection {
@@ -405,7 +405,7 @@ export class NativeJudge implements Judge {
 	readonly #apiKey: ApiKey;
 	readonly #headers: Record<string, string> | undefined;
 	readonly #fetch: FetchImpl;
-	readonly #onResponse: ((payload: unknown) => void) | undefined;
+	readonly #onResponse: ((payload: unknown, request: unknown) => void) | undefined;
 	readonly #timeoutMs: number;
 	readonly #maxQuestions: number | undefined;
 	readonly #imageInput: JudgmentImageInput | undefined;
@@ -544,13 +544,14 @@ export class NativeJudge implements Judge {
 		options: NativeJudgeCallOptions | undefined,
 	): Promise<JudgmentResult<Q>> {
 		const encoded = this.#wire.encode(request, this.model, options?.imageAssets);
-		const body = JSON.stringify(this.#extraBody ? { ...encoded, ...this.#extraBody } : encoded);
+		const sent = this.#extraBody ? { ...encoded, ...this.#extraBody } : encoded;
+		const body = JSON.stringify(sent);
 		const hasImages = (request.images?.length ?? 0) > 0 || Object.keys(options?.imageAssets ?? {}).length > 0;
 		const requestHeaders = hasImages ? this.#wire.imageHeaders : undefined;
 		const signal = options?.signal;
 		const { payload, headers } = await withAuth(
 			this.#apiKey,
-			key => this.#attempt(body, key, signal, requestHeaders),
+			key => this.#attempt(sent, body, key, signal, requestHeaders),
 			{ signal },
 		);
 		const decoded = this.#wire.decode(payload, request);
@@ -592,6 +593,7 @@ export class NativeJudge implements Judge {
 	}
 
 	async #attempt(
+		sent: unknown,
 		body: string,
 		key: string,
 		signal: AbortSignal | undefined,
@@ -628,7 +630,7 @@ export class NativeJudge implements Judge {
 			}
 			if (response.ok) {
 				const payload: unknown = await response.json();
-				this.#onResponse?.(payload);
+				this.#onResponse?.(payload, sent);
 				return { payload, headers: response.headers };
 			}
 			const text = await response.text();

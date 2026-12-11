@@ -116,6 +116,8 @@ export interface ProviderFrameEvent {
 	data: string;
 	/** What the request is for (see {@link RequestAdmissionEvent.purpose}); non-main requests number `requestId` from their own sequence. */
 	purpose?: string;
+	/** Native judgment frames only: the redacted JSON request body this reply answers (native judges send no traced request, so `trace_capture` bodies never carry it). */
+	request?: string;
 }
 
 // ============================================================================

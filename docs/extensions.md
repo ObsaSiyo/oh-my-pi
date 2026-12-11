@@ -850,7 +850,7 @@ An extension can answer the approval prompts a user would otherwise answer at th
 
 ### Provider frames
 
-- `provider_frame` — `{ requestId, provider, model, event, data, purpose }` for each raw streamed response frame (keep-alives skipped) of every request kind above; native judgment APIs return one JSON reply rather than a stream, so each native judgment request (or split chunk) emits exactly one frame with `event: null` and the whole redacted reply as `data`. Main-loop `requestId`s match `/debug request` and `omp automation trace`; other requests number from their own sequence, so use `purpose` to tell them apart. Observation only. omp attaches only while some extension has a handler; the main loop detaches at the next frame once none remain. `data` passes credential redaction, but still treat it as sensitive.
+- `provider_frame` — `{ requestId, provider, model, event, data, purpose }` for each raw streamed response frame (keep-alives skipped) of every request kind above; native judgment APIs return one JSON reply rather than a stream, so each native judgment request (or split chunk) emits exactly one frame with `event: null`, the whole redacted reply as `data`, and the redacted JSON request body it answers as `request` (native judges bypass request traces, so `trace_capture` bodies never include them). Main-loop `requestId`s match `/debug request` and `omp automation trace`; other requests number from their own sequence, so use `purpose` to tell them apart. Observation only. omp attaches only while some extension has a handler; the main loop detaches at the next frame once none remain. `data` passes credential redaction, but still treat it as sensitive.
 
 ### Jobs, todos, queue, scheduler and loop
 

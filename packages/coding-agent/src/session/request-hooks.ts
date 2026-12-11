@@ -65,10 +65,10 @@ export function nativeFrameForwarder(
 	hooks: RequestHooks | undefined,
 	purpose: string,
 	model: { provider: string; id: string },
-): ((payload: unknown) => void) | undefined {
+): ((payload: unknown, request: unknown) => void) | undefined {
 	const runner = hooks?.runner;
 	if (!runner?.hasHandlers("provider_frame")) return undefined;
-	return payload => {
+	return (payload, request) => {
 		if (!runner.hasHandlers("provider_frame")) return;
 		void runner
 			.emit({
@@ -79,6 +79,7 @@ export function nativeFrameForwarder(
 				event: null,
 				data: JSON.stringify(redactPayload(payload)),
 				purpose,
+				request: JSON.stringify(redactPayload(request)),
 			})
 			.catch(() => {});
 	};

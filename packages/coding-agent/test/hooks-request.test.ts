@@ -280,7 +280,10 @@ describe("native judgment frames", () => {
 		} as unknown as RequestHooks;
 		const onResponse = nativeFrameForwarder(hooks, "judgment", model);
 		expect(onResponse).toBeDefined();
-		onResponse?.({ answers: { q: true }, apiKey: "sk-ant-api03-SECRETSECRETSECRETSECRET" });
+		onResponse?.(
+			{ answers: { q: true }, apiKey: "sk-ant-api03-SECRETSECRETSECRETSECRET" },
+			{ questions: { q: "ok?" }, apiKey: "sk-ant-api03-REQSECRETREQSECRETREQSECRET" },
+		);
 		expect(events).toHaveLength(1);
 		const [frame] = events;
 		expect(frame).toMatchObject({
@@ -292,6 +295,8 @@ describe("native judgment frames", () => {
 		});
 		expect(frame.data as string).toContain('"answers"');
 		expect(frame.data as string).not.toContain("SECRETSECRET");
+		expect(frame.request as string).toContain('"questions"');
+		expect(frame.request as string).not.toContain("REQSECRET");
 	});
 
 	it("installs no callback without provider_frame handlers", () => {
