@@ -22,7 +22,12 @@ function setup(outcome: ApprovalOutcome = "ok") {
 	const approvals: string[] = [];
 	const ctx: ObservationContext = {
 		journal,
-		session: () => ({ requests }) as unknown as AgentSession,
+		session: () =>
+			({
+				requests,
+				sessionFile: undefined,
+				sessionManager: { getSessionId: () => "s1" },
+			}) as unknown as AgentSession,
 		sessionId: () => "s1",
 		approve: async kind => {
 			approvals.push(kind);
@@ -78,7 +83,7 @@ describe("trace logs observation", () => {
 	it("stops capture at the size limit with capture_end", async () => {
 		const { module, requests, dir, journal } = setup();
 		const started = await module.ops.trace_capture.handler({ action: "start", maxBytes: 200 });
-		expect(started).toMatchObject({ ok: true, value: { bodiesIncluded: false } });
+		expect(started).toMatchObject({ ok: true, value: { bodiesIncluded: true } });
 		const file = path.join(dir, "s1.trace.jsonl");
 		expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 		requests.begin(model).end();
@@ -92,5 +97,32 @@ describe("trace logs observation", () => {
 		expect(journal.events(0, 10, 0)).toBeDefined();
 		const stop = await module.ops.trace_capture.handler({ action: "stop" });
 		expect(stop.ok).toBe(false);
+	});
+
+	it("captures request payloads and response frames, redacted, and only while capturing", async () => {
+		const { module, requests, dir } = setup();
+		const before = requests.begin(model);
+		before.recordPayload({ messages: ["not captured"] });
+		await module.ops.trace_capture.handler({ action: "start" });
+		const trace = requests.begin(model);
+		trace.recordPayload({ messages: [{ role: "user", content: "hello" }], api_key: "sk-ant-api03-secret" });
+		const hooks = trace.instrument({});
+		hooks.onSseEvent?.({ event: "content_block_delta", data: '{"text":"hi"}', raw: [] });
+		hooks.onSseEvent?.({ event: null, data: "", raw: [], comment: "keep-alive" });
+		await module.ops.trace_capture.handler({ action: "stop" });
+		trace.recordPayload({ messages: ["after stop"] });
+		const bodies = fs
+			.readFileSync(path.join(dir, "s1.trace.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map(line => JSON.parse(line))
+			.filter(record => record.type === "body");
+		expect(bodies.map(record => [record.traceId, record.kind])).toEqual([
+			[trace.id, "request"],
+			[trace.id, "response_frame"],
+		]);
+		expect(bodies[0].body).toContain("hello");
+		expect(bodies[0].body).not.toContain("sk-ant-api03-secret");
+		expect(bodies[1]).toMatchObject({ event: "content_block_delta", body: '{"text":"hi"}', truncated: false });
 	});
 });

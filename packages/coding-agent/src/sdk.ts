@@ -5587,9 +5587,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					...merged,
 					...request.instrument(merged),
 					...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
-					onPayload: (payload, payloadModel, signal) => {
+					onPayload: async (payload, payloadModel, signal) => {
 						session.markPromptCacheDispatched(context);
-						return onPayload?.(payload, payloadModel, signal);
+						const replacement = await onPayload?.(payload, payloadModel, signal);
+						// Body observers (automation trace capture) see the payload as it is actually sent.
+						request.recordPayload(replacement === undefined ? payload : replacement);
+						return replacement;
 					},
 				});
 				// A request that waited for a provider slot is checked again when it goes out.

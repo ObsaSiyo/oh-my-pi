@@ -56,6 +56,26 @@ export interface RequestTraceIdentity {
 }
 
 /**
+ * One request or response body a provider request carried, as {@link RequestMonitor.observeBodies}
+ * listeners see it. `request` is the provider payload as sent; `response_frame` is one raw
+ * streamed frame (SSE event or synthesized WebSocket message). Keep-alive comments are skipped.
+ */
+export type RequestBody =
+	| { readonly traceId: number; readonly kind: "request"; readonly payload: unknown }
+	| {
+			readonly traceId: number;
+			readonly kind: "response_frame";
+			readonly event: string | null;
+			readonly data: string;
+	  };
+
+/** Receives each body of each request a {@link RequestMonitor} begins. */
+export type RequestBodyListener = (body: RequestBody) => void;
+
+/** Shared by traces that no monitor observes (mirrors): never written to. */
+const NO_BODY_LISTENERS: ReadonlySet<RequestBodyListener> = new Set();
+
+/**
  * Plain-data copy of a {@link RequestTrace}, as sent from the thread the
  * request runs on to a mirror of it (see {@link RequestMonitor.mirror}).
  */
@@ -113,6 +133,8 @@ export class RequestTrace {
 	#restartHome: (() => void) | undefined;
 	readonly #stall = new AbortController();
 	readonly #listeners = new Set<() => void>();
+	/** Body listeners of the monitor that began this trace; empty (and skipped) unless someone observes. */
+	#bodyListeners: ReadonlySet<RequestBodyListener> = NO_BODY_LISTENERS;
 	/** Data frames per epoch second, a ring indexed by `second % RATE_WINDOW_S`. */
 	readonly #rate = new Uint32Array(RATE_WINDOW_S);
 	/** Epoch second of the ring's newest bucket. */
@@ -237,6 +259,9 @@ export class RequestTrace {
 			},
 			onSseEvent: (event, model) => {
 				this.#recordFrame(event);
+				if (this.#bodyListeners.size > 0 && event.comment === undefined) {
+					this.#emitBody({ traceId: this.id, kind: "response_frame", event: event.event, data: event.data });
+				}
 				onSseEvent?.(event, model);
 			},
 			onProviderRetry: (retry, model) => {
@@ -245,6 +270,26 @@ export class RequestTrace {
 			},
 			stallSignal: this.#stall.signal,
 		};
+	}
+
+	/** Report the provider payload this request sends (call from `onPayload`, with the final payload). */
+	recordPayload(payload: unknown): void {
+		if (this.#bodyListeners.size > 0) this.#emitBody({ traceId: this.id, kind: "request", payload });
+	}
+
+	/** @internal The monitor that began this trace shares its body listeners. */
+	attachBodyListeners(listeners: ReadonlySet<RequestBodyListener>): void {
+		this.#bodyListeners = listeners;
+	}
+
+	#emitBody(body: RequestBody): void {
+		for (const listener of this.#bodyListeners) {
+			try {
+				listener(body);
+			} catch (error) {
+				logger.warn("Request body listener threw", { error: String(error) });
+			}
+		}
 	}
 
 	/**
@@ -410,6 +455,7 @@ export class RequestMonitor {
 	#live: RequestTrace | undefined;
 	#last: RequestTrace | undefined;
 	readonly #listeners = new Set<(trace: RequestTrace) => void>();
+	readonly #bodyListeners = new Set<RequestBodyListener>();
 
 	/** The request in flight, until its reply's `message_end`. */
 	get live(): RequestTrace | undefined {
@@ -425,6 +471,7 @@ export class RequestMonitor {
 	begin(model: Model): RequestTrace {
 		this.#live?.end();
 		const trace = RequestTrace.forModel(model);
+		trace.attachBodyListeners(this.#bodyListeners);
 		this.#live = trace;
 		this.#last = trace;
 		for (const listener of this.#listeners) {
@@ -456,6 +503,17 @@ export class RequestMonitor {
 	subscribe(listener: (trace: RequestTrace) => void): () => void {
 		this.#listeners.add(listener);
 		return () => this.#listeners.delete(listener);
+	}
+
+	/**
+	 * Calls `listener` with every request payload and raw response frame of the requests this
+	 * monitor begins on this thread, including the one in flight; returns the unsubscribe.
+	 * Nothing is copied or retained while no listener is attached. Mirrors of requests running on
+	 * another thread carry no bodies.
+	 */
+	observeBodies(listener: RequestBodyListener): () => void {
+		this.#bodyListeners.add(listener);
+		return () => this.#bodyListeners.delete(listener);
 	}
 
 	/**
@@ -501,6 +559,7 @@ export class RequestMonitor {
 		this.release();
 		this.#last = undefined;
 		this.#listeners.clear();
+		this.#bodyListeners.clear();
 	}
 }
 

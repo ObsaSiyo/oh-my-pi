@@ -10,7 +10,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { logger } from "@oh-my-pi/pi-utils";
-import { RequestMonitor, type RequestTrace } from "../session/request-trace";
+import { AgentRegistry } from "../registry/agent-registry";
+import type { AgentSessionHandle } from "../session/agent-session-handle";
+import { RequestMonitor, type RequestBody, type RequestTrace } from "../session/request-trace";
 import type { AutomationResult } from "./local-endpoint";
 import { automationJournalDir, bounded } from "./observation";
 import type { ObservationContext, ObservationModule } from "./observe-context";
@@ -25,6 +27,8 @@ const MAX_LOG_LINE = 2000;
 /** Bytes read from the end of the log file per `logs` call. */
 const LOG_TAIL_BYTES = 512 * 1024;
 const MAX_TRACE_RETRIES = 20;
+/** Longest request payload or response frame one capture record keeps. */
+const MAX_BODY_CHARS = 64 * 1024;
 const LEVEL_RANK: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 
 export interface TraceLogsOptions {
@@ -46,6 +50,11 @@ interface Capture {
 
 function invalid(message: string): AutomationResult<never> {
 	return { ok: false, error: "invalid_argument", message };
+}
+
+/** A subagent's own request monitor; in-process subagents have one, a worker on another thread does not. */
+function liveMonitor(handle: AgentSessionHandle | null | undefined): RequestMonitor | undefined {
+	return handle && "requests" in handle && handle.requests instanceof RequestMonitor ? handle.requests : undefined;
 }
 
 function summarize(trace: RequestTrace, includeHeaders: boolean): Record<string, unknown> {
@@ -86,7 +95,7 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		fs.writeSync(active.fd, end);
 		active.bytes += Buffer.byteLength(end);
 		fs.closeSync(active.fd);
-		const result = { file: active.file, bytes: active.bytes, reason, bodiesIncluded: false };
+		const result = { file: active.file, bytes: active.bytes, reason, bodiesIncluded: true };
 		ctx.journal.emit("trace_capture", { state: "stopped", ...result }, undefined, {
 			key: "trace_capture",
 			state: "closed",
@@ -122,6 +131,23 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		return unsubscribe;
 	};
 
+	/** A body record: payloads and frames are redacted and each is cut to {@link MAX_BODY_CHARS}. */
+	const writeBody = (body: RequestBody, subagentId: string | undefined): void => {
+		const text = body.kind === "request" ? JSON.stringify(redactPayload(body.payload)) : redactPayload(body.data);
+		const cut = bounded(text ?? "", MAX_BODY_CHARS);
+		write({
+			type: "body",
+			at: Date.now(),
+			traceId: body.traceId,
+			...(subagentId ? { subagentId } : {}),
+			kind: body.kind,
+			...(body.kind === "response_frame" ? { event: body.event } : {}),
+			body: cut.text,
+			truncated: cut.truncated,
+			length: cut.length,
+		});
+	};
+
 	const startCapture = (maxBytes: number): Record<string, unknown> => {
 		const sessionId = ctx.sessionId();
 		const dir = options.captureDir ?? automationJournalDir();
@@ -134,18 +160,34 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		const live = requests.live;
 		if (live) followed.add(follow(live));
 		const off = requests.subscribe(trace => followed.add(follow(trace)));
+		followed.add(requests.observeBodies(body => writeBody(body, undefined)));
+		// In-process subagents keep their own monitors: attach to each as soon as the registry
+		// has its session, before its first request goes out.
+		const attached = new Set<string>();
+		const attachSubagents = (): void => {
+			for (const [subagentId, row] of ownedSubagents(ctx.session())) {
+				if (attached.has(subagentId)) continue;
+				const monitor = liveMonitor(row.ref?.session);
+				if (!monitor) continue;
+				attached.add(subagentId);
+				followed.add(monitor.observeBodies(body => writeBody(body, subagentId)));
+			}
+		};
+		attachSubagents();
+		const offRegistry = AgentRegistry.global().onChange(attachSubagents);
 		capture = {
 			file,
 			fd,
 			bytes: 0,
 			maxBytes,
 			unsubscribe: () => {
+				offRegistry();
 				off();
 				for (const stop of followed) stop();
 			},
 		};
-		write({ type: "capture_start", at: Date.now(), sessionId, maxBytes, bodiesIncluded: false });
-		const result = { file, maxBytes, bodiesIncluded: false };
+		write({ type: "capture_start", at: Date.now(), sessionId, maxBytes, bodiesIncluded: true });
+		const result = { file, maxBytes, bodiesIncluded: true };
 		ctx.journal.emit("trace_capture", { state: "started", ...result }, undefined, {
 			key: "trace_capture",
 			state: "open",
@@ -169,12 +211,7 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 					const subagents: { subagentId: string; live?: number; traces: Record<string, unknown>[] }[] = [];
 					let withoutLiveSession = 0;
 					for (const [subagentId, row] of ownedSubagents(ctx.session())) {
-						// In-process subagents hold their own monitor; a worker in another thread exposes none here.
-						const handle = row.ref?.session;
-						const monitor =
-							handle && "requests" in handle && handle.requests instanceof RequestMonitor
-								? handle.requests
-								: undefined;
+						const monitor = liveMonitor(row.ref?.session);
 						if (!monitor) {
 							withoutLiveSession++;
 							continue;
@@ -212,9 +249,9 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 					const outcome = await ctx.approve(
 						"trace_capture",
 						"Capture request traces?",
-						"An automation client asks to record this session's request traces and response headers to disk. " +
-							"Headers can carry account or request identifiers; credentials are redacted, but treat the file as sensitive. " +
-							"Request and response bodies are not captured.",
+						"An automation client asks to record this session's requests to disk: request payloads (the full prompt and history), " +
+							"streamed responses, and response headers, for this session and its in-process subagents. " +
+							"Credentials are redacted, but the file holds your conversation; treat it as sensitive.",
 					);
 					if (outcome !== "ok") {
 						return { ok: false, error: "denied", message: `trace capture not approved (${outcome})` };

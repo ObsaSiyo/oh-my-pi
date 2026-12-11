@@ -107,7 +107,7 @@ These need `--session` and do not ask for confirmation, because they only stop w
 - `cancel-subagent --id <id>` stops a subagent this session started. A tombstone is recorded so it is not revived when the session is restored.
 - `job-cancel --id <id>` cancels a background job.
 
-`trace-capture --capture start` writes request summaries and response headers to an owner-only file. It never captures request or response bodies. Starting a capture asks for confirmation, because headers can contain secrets; `--capture stop` does not. A capture ends at its size cap (8 MiB by default, at most 32 MiB) with reason `size_limit`.
+`trace-capture --capture start` writes to an owner-only file (`~/.omp/run/automation-journal/<session>.trace.jsonl`): request summaries and response headers, plus every request payload as sent (the full prompt and history) and every streamed response frame. This covers the session and its in-process subagents. Each body record is redacted and cut to 64 KiB, with `truncated` and its full `length`. Starting a capture asks for confirmation, because the file holds your conversation; `--capture stop` does not. A capture ends at its size cap (8 MiB by default, at most 32 MiB) with reason `size_limit`.
 
 ### Safe retries
 
@@ -143,4 +143,4 @@ Requests that cannot be routed to a host, or that hit an ambiguous one, fail in 
   - schedules with `schedule_list`, `schedule_add` and `schedule_cancel` (prompts are delivered while the RPC process runs);
   - bounded loops with `loop_start`, `loop_stop` and `loop_status`;
   - reading with `get_subagents`, `get_subagent_messages`, `get_todos`, `get_jobs`, `get_session_stats` and `cancel_subagent`.
-- `trace` keeps only the live and most recent request per session (the monitor omp keeps), and never request or response bodies.
+- `trace` keeps only the live and most recent request per session (the monitor omp keeps); bodies are available only through `trace-capture`. Subagents running on another thread report no bodies.
