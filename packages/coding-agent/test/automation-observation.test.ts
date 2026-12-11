@@ -8,7 +8,7 @@ import {
 	handleAutomationRequest,
 	RequestDedupe,
 } from "../src/automation/local-endpoint";
-import { ObservationJournal } from "../src/automation/observation";
+import { appendObservationEvent, ObservationJournal, readObservationEvents } from "../src/automation/observation";
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -22,6 +22,39 @@ afterEach(() => {
 });
 
 describe("observation journal", () => {
+	it("tags a bot host's events with its bot id and continues the file sequence offline", () => {
+		const dir = tempDir();
+		const host = new ObservationJournal("s1", { dir, botId: "bot-a", now: () => 1 });
+		host.emit("run_start", undefined, { runId: "r1" }, { key: "run:r1", state: "open" });
+		const offline = appendObservationEvent(
+			"s1",
+			"wake_due",
+			{ apiKey: "sk-secret-value-1234567890" },
+			{ botId: "bot-a" },
+			{ dir, now: () => 2 },
+		);
+		expect(offline).toMatchObject({ sequence: 2, sessionId: "s1", ids: { botId: "bot-a" } });
+		appendObservationEvent("other", "wake_due", undefined, { botId: "bot-b" }, { dir, now: () => 3 });
+		const events = readObservationEvents({ dir, botId: "bot-a" });
+		expect(events.map(e => [e.type, e.ids])).toEqual([
+			["run_start", { runId: "r1", botId: "bot-a" }],
+			["wake_due", { botId: "bot-a" }],
+		]);
+		expect(JSON.stringify(events)).not.toContain("sk-secret-value");
+	});
+
+	it("an offline append that rotates keeps open host work so a later host reports it interrupted", async () => {
+		const dir = tempDir();
+		const host = new ObservationJournal("s1", { dir });
+		host.emit("run_start", undefined, { runId: "r1" }, { key: "run:r1", state: "open" });
+		appendObservationEvent("s1", "wake_due", { pad: "x".repeat(400) }, undefined, { dir, maxJournalBytes: 300 });
+		const next = new ObservationJournal("s1", { dir });
+		const page = await next.events(0);
+		expect(page.kind === "events" ? page.events.map(e => [e.type, e.ids]) : []).toEqual([
+			["interrupted", { runId: "r1" }],
+		]);
+	});
+
 	it("orders events and expires cursors older than the ring floor", async () => {
 		const journal = new ObservationJournal("s1", { dir: null, ringSize: 3 });
 		for (let i = 0; i < 5; i++) journal.emit("tick", { i });

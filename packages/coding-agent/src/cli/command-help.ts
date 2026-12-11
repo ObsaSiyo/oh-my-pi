@@ -47,7 +47,7 @@ export const collabHelp = {
 
 export const automationHelp = {
 	description:
-		"Queue prompts and control /goal, /loop and /schedule in a running interactive session that enables automation.localEndpoint; anything that starts model turns asks for confirmation in that session",
+		"Queue prompts and control /goal, /loop and /schedule in a running session that enables automation.localEndpoint (anything that starts model turns asks for confirmation in that session), and run unattended automation: bots with their own worktree, memory, wakes, routines, supervisor and approval inbox",
 } satisfies CommandMetadata;
 
 export const clipHelp = {

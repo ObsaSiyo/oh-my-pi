@@ -207,11 +207,12 @@ export class WakeQueue {
 		return this.#put({ ...w, status: "delivered", lastError: undefined });
 	}
 
-	/** Failed attempt: back to pending for a retry unless `final`. */
-	markFailed(id: string, err: unknown, final = false): WakeRecord {
+	/** Failed attempt: back to pending for a retry (due again at `retryAt` when given) unless `final`. */
+	markFailed(id: string, err: unknown, final = false, retryAt?: number): WakeRecord {
 		const w = this.#find(id);
 		const lastError = err instanceof Error ? err.message : String(err);
-		return this.#put({ ...w, status: final ? "failed" : "pending", lastError });
+		const dueAt = !final && retryAt !== undefined ? retryAt : w.dueAt;
+		return this.#put({ ...w, status: final ? "failed" : "pending", dueAt, lastError });
 	}
 
 	cancel(id: string): WakeRecord {

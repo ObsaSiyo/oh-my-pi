@@ -1,5 +1,5 @@
 /**
- * `omp bot` actions for agent-to-agent work, activity surfaces and the HTTP adapter (D10, D12, D13).
+ * `omp automation` actions for agent-to-agent work, activity surfaces and the HTTP adapter (D10, D12, D13).
  */
 import * as path from "node:path";
 import { budgetSnapshot } from "../../budget/visibility";
@@ -7,7 +7,7 @@ import { type ArtifactRef, type CollabDeps, createGroup, groupSend, sendHandoff 
 import { addToken, HTTP_OPS, removeToken, setAdapterEnabled } from "../http-adapter";
 import { appendBotEvent, botsRoot, openBotStore, readBotEvents } from "../store";
 import { openRoutineStore } from "../routines";
-import { followEvents, formatEvent, formatStatusRow, nextRoutineFire, type SurfaceDeps, statusRows } from "../surfaces";
+import { formatStatusRow, nextRoutineFire, type SurfaceDeps, statusRows } from "../surfaces";
 import type { BotAction, BotFlags } from "../types";
 import { openWakeQueue } from "../wakes";
 
@@ -71,7 +71,7 @@ function print(flags: BotFlags, value: unknown, human: string): number {
 }
 
 export const actions: Record<string, BotAction> = {
-	status: {
+	bots: {
 		summary: "List bots with state, next wake, budget and last result",
 		run: (_args, flags) =>
 			guarded(async () => {
@@ -85,7 +85,7 @@ export const actions: Record<string, BotAction> = {
 			guarded(async () => {
 				const [from, to, ...rest] = args;
 				if (!from || !to || rest.length === 0)
-					return fail("Usage: omp bot send <from> <to> <text> [--artifact a,b]");
+					return fail("Usage: omp automation send <from> <to> <text> [--artifact a,b]");
 				const { handoff, wake } = await sendHandoff(defaultCollabDeps(), {
 					from,
 					to,
@@ -104,7 +104,7 @@ export const actions: Record<string, BotAction> = {
 		run: (args, flags) =>
 			guarded(async () => {
 				const [name, ...members] = args;
-				if (!name) return fail("Usage: omp bot group-create <name> <bot>...");
+				if (!name) return fail("Usage: omp automation group-create <name> <bot>...");
 				const group = await createGroup(defaultCollabDeps(), name, members);
 				return print(flags, group, `Group ${group.name} (${group.id}): ${group.members.join(", ")}`);
 			}),
@@ -115,7 +115,7 @@ export const actions: Record<string, BotAction> = {
 			guarded(async () => {
 				const [group, from, ...rest] = args;
 				if (!group || !from || rest.length === 0)
-					return fail("Usage: omp bot group-send <group> <from> <text> [--artifact a,b]");
+					return fail("Usage: omp automation group-send <group> <from> <text> [--artifact a,b]");
 				const sent = await groupSend(defaultCollabDeps(), {
 					group,
 					from,
@@ -123,24 +123,6 @@ export const actions: Record<string, BotAction> = {
 					artifacts: artifacts(flags),
 				});
 				return print(flags, sent, `Handed off to ${sent.map(h => h.to).join(", ")}`);
-			}),
-	},
-	follow: {
-		summary: "Show recent journal activity across bots: follow [--bot a,b] [--limit N]",
-		run: (_args, flags) =>
-			guarded(async () => {
-				const deps = defaultSurfaceDeps();
-				const bots = await deps.listBots();
-				const wanted = list(flags.bot);
-				const selected = wanted.length ? bots.filter(b => wanted.includes(b.id) || wanted.includes(b.name)) : bots;
-				const limit = typeof flags.limit === "string" ? Number.parseInt(flags.limit, 10) : 50;
-				const events = await followEvents(deps, { limit, bots: selected.map(b => b.id) });
-				const names = new Map(bots.map(b => [b.id, b.name]));
-				return print(
-					flags,
-					events,
-					events.length ? events.map(e => formatEvent(e, names)).join("\n") : "No activity.",
-				);
 			}),
 	},
 	"adapter-enable": {
@@ -165,7 +147,7 @@ export const actions: Record<string, BotAction> = {
 		run: (args, flags) =>
 			guarded(async () => {
 				const [label] = args;
-				if (!label) return fail("Usage: omp bot token-add <label> --bots a,b|* --ops op,...");
+				if (!label) return fail("Usage: omp automation token-add <label> --bots a,b|* --ops op,...");
 				const store = openBotStore();
 				const bots: string[] = [];
 				for (const ref of list(flags.bots)) {
@@ -190,7 +172,7 @@ export const actions: Record<string, BotAction> = {
 		run: (args, flags) =>
 			guarded(async () => {
 				const [label] = args;
-				if (!label) return fail("Usage: omp bot token-rm <label>");
+				if (!label) return fail("Usage: omp automation token-rm <label>");
 				if (!(await removeToken(botsRoot(), label))) return fail(`No token "${label}".`);
 				return print(flags, { removed: label }, `Removed token ${label}`);
 			}),

@@ -1,8 +1,11 @@
 /**
  * Control observation: host approvals plus the reduce-only cancels (`abort`, `cancel_subagent`).
  * Cancels go through the same core paths RPC uses; every stop is recorded as a `cancel` event.
+ * A durable bot's persisted inbox items join the same approvals list as kind `bot:<kind>`.
  */
 import { cancelAgentRegistration } from "../async/job-control";
+import { decide, type InboxOptions, listInbox } from "../durable/inbox";
+import type { BotId, InboxItem } from "../durable/types";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
 import { AGENT_KILL_LABEL } from "../session/messages";
@@ -22,6 +25,39 @@ export interface ApprovalRecord {
 	createdAt: number;
 	timeoutMs: number;
 	state: ApprovalState;
+}
+
+/** A persisted bot inbox item in the approvals shape. */
+export interface BotApprovalRecord extends ApprovalRecord {
+	botId: BotId;
+}
+
+function botApproval(item: InboxItem): BotApprovalRecord {
+	return {
+		approvalId: item.id,
+		kind: `bot:${item.kind}`,
+		title: item.title,
+		effect: item.effect,
+		createdAt: item.createdAt,
+		timeoutMs: item.expiresAt - item.createdAt,
+		state: item.status,
+		botId: item.botId,
+	};
+}
+
+/** Persisted bot inbox items (one bot or all), oldest first, as approvals. */
+export async function listBotApprovals(botId?: BotId, opts?: InboxOptions): Promise<BotApprovalRecord[]> {
+	return (await listInbox(botId, opts)).map(botApproval);
+}
+
+/** Decide a bot inbox item; the inbox records the decision once (first wins) and journals it. */
+export async function decideBotApproval(
+	approvalId: string,
+	approve: boolean,
+	by: string,
+	opts?: InboxOptions,
+): Promise<BotApprovalRecord> {
+	return botApproval(await decide(approvalId, approve, by, opts));
 }
 
 const MAX_RESOLVED_APPROVALS = 20;
@@ -112,10 +148,25 @@ export class ApprovalRegistry {
 	}
 }
 
-export function createControlObservation(ctx: ObservationContext, approvals: ApprovalRegistry): ObservationModule {
+/**
+ * `botApprovals` lists the persisted inbox items shown beside the host's own; a bot host
+ * (`OMP_BOT_ID`) defaults to its bot's inbox.
+ */
+export function createControlObservation(
+	ctx: ObservationContext,
+	approvals: ApprovalRegistry,
+	botApprovals: (() => Promise<BotApprovalRecord[]>) | undefined = process.env.OMP_BOT_ID
+		? () => listBotApprovals(process.env.OMP_BOT_ID)
+		: undefined,
+): ObservationModule {
 	return {
 		ops: {
-			approvals: { handler: () => ({ ok: true, value: { approvals: approvals.list() } }) },
+			approvals: {
+				handler: async () => ({
+					ok: true,
+					value: { approvals: [...approvals.list(), ...((await botApprovals?.()) ?? [])] },
+				}),
+			},
 			abort: {
 				session: true,
 				handler: async () => {

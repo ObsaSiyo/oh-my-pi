@@ -90,13 +90,6 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.automationHelp,
 	},
 	{
-		name: "bot",
-		load: () => import("./commands/bot").then(m => m.default),
-		help: {
-			description: "Create, run and inspect durable agents (bots): records, memory, routines, inbox",
-		},
-	},
-	{
 		name: "commit",
 		load: () => import("./commands/commit").then(m => m.default),
 		help: commandHelp.commitHelp,

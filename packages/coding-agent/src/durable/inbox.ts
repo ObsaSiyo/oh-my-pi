@@ -84,7 +84,7 @@ async function readItem(file: string): Promise<StoredItem | undefined> {
 async function botIds(root?: string): Promise<BotId[]> {
 	try {
 		const entries = await fs.promises.readdir(root ?? botsRoot(), { withFileTypes: true });
-		return entries.filter(e => e.isDirectory()).map(e => e.name);
+		return entries.filter(e => e.isDirectory() && e.name.startsWith("bot-")).map(e => e.name);
 	} catch (err) {
 		if (isEnoent(err)) return [];
 		throw err;

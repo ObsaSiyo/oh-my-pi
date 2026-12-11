@@ -32,6 +32,8 @@ export interface CorrelationIds {
 	parentId?: string;
 	jobId?: string;
 	approvalId?: string;
+	/** Durable bot the session runs for (`OMP_BOT_ID`) or the bot an offline event concerns. */
+	botId?: string;
 }
 
 /**
@@ -85,6 +87,8 @@ export interface ObservationJournalOptions {
 	ringSize?: number;
 	maxJournalBytes?: number;
 	now?: () => number;
+	/** Stamped into every event's ids; defaults to `OMP_BOT_ID`. */
+	botId?: string;
 }
 
 interface Waiter {
@@ -101,6 +105,7 @@ export class ObservationJournal {
 	readonly #ringSize: number;
 	readonly #maxJournalBytes: number;
 	readonly #now: () => number;
+	readonly #botId: string | undefined;
 	#sequence = 0;
 	#floor = 0;
 	#sessionId: string;
@@ -111,6 +116,7 @@ export class ObservationJournal {
 		this.#ringSize = options.ringSize ?? MAX_RING_EVENTS;
 		this.#maxJournalBytes = options.maxJournalBytes ?? MAX_JOURNAL_BYTES;
 		this.#now = options.now ?? Date.now;
+		this.#botId = options.botId ?? (process.env.OMP_BOT_ID || undefined);
 		this.#sessionId = sessionId;
 		this.#openFile(sessionId);
 	}
@@ -135,7 +141,8 @@ export class ObservationJournal {
 			sessionId: this.#sessionId,
 			type,
 		};
-		if (ids && Object.keys(ids).length > 0) event.ids = ids;
+		const allIds = this.#botId ? { ...ids, botId: this.#botId } : ids;
+		if (allIds && Object.keys(allIds).length > 0) event.ids = allIds;
 		if (lifecycle) {
 			event.lifecycle = lifecycle;
 			if (lifecycle.state === "open") this.#open.set(lifecycle.key, event);
@@ -231,8 +238,8 @@ export class ObservationJournal {
 	#openFile(sessionId: string): void {
 		if (this.#dir === null) return;
 		fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
-		const file = path.join(this.#dir, `${sessionId.replace(/[^A-Za-z0-9._-]/g, "_")}.jsonl`);
-		const leftOpen = readOpenEntries(file);
+		const file = journalFile(this.#dir, sessionId);
+		const leftOpen = openOf(readEntries(file));
 		this.#file = file;
 		// A previous host of this session ended without closing these: say so, never guess an outcome.
 		for (const opened of leftOpen) {
@@ -252,25 +259,114 @@ export class ObservationJournal {
 
 	#append(event: ObservationEvent): void {
 		if (!this.#file) return;
-		let text = `${JSON.stringify(event)}\n`;
-		try {
-			const size = fs.statSync(this.#file).size;
-			if (size + Buffer.byteLength(text) > this.#maxJournalBytes) {
-				fs.renameSync(this.#file, `${this.#file}.1`);
-				// Carry still-open work into the fresh file so a crash after rotation still reports it.
-				let carried = "";
-				for (const opened of this.#open.values()) if (opened !== event) carried += `${JSON.stringify(opened)}\n`;
-				text = carried + text;
-			}
-		} catch (error) {
-			if (!isEnoent(error)) throw error;
-		}
-		fs.appendFileSync(this.#file, text, { mode: 0o600 });
+		writeJournalLine(this.#file, event, this.#maxJournalBytes, () => this.#open.values());
 	}
 }
 
-/** Entries a journal file left open (opened, never closed). Unreadable lines are skipped. */
-function readOpenEntries(file: string): ObservationEvent[] {
+function journalFile(dir: string, sessionId: string): string {
+	return path.join(dir, `${sessionId.replace(/[^A-Za-z0-9._-]/g, "_")}.jsonl`);
+}
+
+/** Append `event`, rotating to `<file>.1` past `maxBytes` and carrying still-open work forward. */
+function writeJournalLine(
+	file: string,
+	event: ObservationEvent,
+	maxBytes: number,
+	openEntries: () => Iterable<ObservationEvent>,
+): void {
+	let text = `${JSON.stringify(event)}\n`;
+	try {
+		const size = fs.statSync(file).size;
+		if (size + Buffer.byteLength(text) > maxBytes) {
+			fs.renameSync(file, `${file}.1`);
+			// Carry still-open work into the fresh file so a crash after rotation still reports it.
+			let carried = "";
+			for (const opened of openEntries()) if (opened !== event) carried += `${JSON.stringify(opened)}\n`;
+			text = carried + text;
+		}
+	} catch (error) {
+		if (!isEnoent(error)) throw error;
+	}
+	fs.appendFileSync(file, text, { mode: 0o600 });
+}
+
+export interface AppendObservationOptions {
+	/** Journal directory; defaults to {@link automationJournalDir}. */
+	dir?: string;
+	now?: () => number;
+	maxJournalBytes?: number;
+	lifecycle?: Lifecycle;
+}
+
+/**
+ * Append one event to a session's journal file from outside a live host (the bot supervisor,
+ * CLI actions). Same record shape, redaction and rotation as {@link ObservationJournal}; the
+ * sequence continues from the file's last entry.
+ */
+export function appendObservationEvent(
+	sessionId: string,
+	type: string,
+	data?: unknown,
+	ids?: CorrelationIds,
+	options: AppendObservationOptions = {},
+): ObservationEvent {
+	const dir = options.dir ?? automationJournalDir();
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const file = journalFile(dir, sessionId);
+	const entries = readEntries(file);
+	const last = entries.length > 0 ? entries[entries.length - 1]!.sequence : 0;
+	const event: ObservationEvent = { sequence: last + 1, at: (options.now ?? Date.now)(), sessionId, type };
+	if (ids && Object.keys(ids).length > 0) event.ids = ids;
+	if (options.lifecycle) event.lifecycle = options.lifecycle;
+	if (data !== undefined) event.data = redactPayload(data);
+	writeJournalLine(file, event, options.maxJournalBytes ?? MAX_JOURNAL_BYTES, () => openOf(entries));
+	return event;
+}
+
+export interface ReadObservationOptions {
+	dir?: string;
+	botId?: string;
+	sessionId?: string;
+	/** Keep only the last N matches. */
+	limit?: number;
+}
+
+/**
+ * Journal events across session files (rotated generations included), oldest → newest by time,
+ * optionally only those for one bot or session. Unreadable lines are skipped.
+ */
+export function readObservationEvents(options: ReadObservationOptions = {}): ObservationEvent[] {
+	const dir = options.dir ?? automationJournalDir();
+	let files: string[];
+	if (options.sessionId !== undefined) {
+		const current = path.basename(journalFile(dir, options.sessionId));
+		files = [`${current}.1`, current];
+	} else {
+		try {
+			files = fs.readdirSync(dir).filter(name => name.endsWith(".jsonl") || name.endsWith(".jsonl.1"));
+		} catch (error) {
+			if (isEnoent(error)) return [];
+			throw error;
+		}
+	}
+	const seen = new Set<string>();
+	const out: ObservationEvent[] = [];
+	for (const name of files) {
+		for (const event of readEntries(path.join(dir, name))) {
+			if (options.botId !== undefined && event.ids?.botId !== options.botId) continue;
+			// Rotation carries open entries into the fresh file; count each once.
+			const key = `${event.sessionId}:${event.sequence}:${event.at}:${event.type}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push(event);
+		}
+	}
+	out.sort((a, b) => a.at - b.at || a.sequence - b.sequence);
+	return options.limit === undefined ? out : out.slice(-options.limit);
+}
+
+/** Parsed entries of one journal file; missing file → none, unreadable lines skipped. */
+function readEntries(file: string): ObservationEvent[] {
 	let text: string;
 	try {
 		text = fs.readFileSync(file, "utf8");
@@ -278,15 +374,20 @@ function readOpenEntries(file: string): ObservationEvent[] {
 		if (isEnoent(error)) return [];
 		throw error;
 	}
-	const open = new Map<string, ObservationEvent>();
+	const entries: ObservationEvent[] = [];
 	for (const line of text.split("\n")) {
 		if (!line) continue;
-		let event: ObservationEvent;
 		try {
-			event = JSON.parse(line) as ObservationEvent;
-		} catch {
-			continue;
-		}
+			entries.push(JSON.parse(line) as ObservationEvent);
+		} catch {}
+	}
+	return entries;
+}
+
+/** Entries left open (opened, never closed). */
+function openOf(entries: ObservationEvent[]): ObservationEvent[] {
+	const open = new Map<string, ObservationEvent>();
+	for (const event of entries) {
 		const lifecycle = event.lifecycle;
 		if (!lifecycle) continue;
 		if (lifecycle.state === "open") open.set(lifecycle.key, event);

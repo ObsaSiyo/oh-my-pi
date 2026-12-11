@@ -106,7 +106,7 @@ export interface BotEvent {
 	data: Record<string, unknown>;
 }
 
-/** `omp bot <action>` plug-in entry; each slice exports `actions: Record<string, BotAction>`. */
+/** `omp automation` bot-action plug-in entry; each slice exports `actions: Record<string, BotAction>`. */
 export type BotFlags = Record<string, string | boolean | undefined>;
 export interface BotAction {
 	summary: string;

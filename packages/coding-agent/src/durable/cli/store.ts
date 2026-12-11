@@ -1,9 +1,9 @@
 /**
- * `omp bot` record actions: create, list, show, rm, rename, memory, artifacts.
+ * `omp automation` record actions: bot-create, bot-show, bot-rm, bot-rename, memory, artifacts.
  */
 import { listArtifacts, readArtifact } from "../artifacts";
 import { deleteMemory, editMemory, listMemory, type MemoryKind, memoryContext, writeMemory } from "../memory";
-import { botsRoot, openBotStore } from "../store";
+import { openBotStore } from "../store";
 import type { BotAction, BotFlags, BotRecord } from "../types";
 import { gitWorktreeAdapter } from "../workspace";
 
@@ -30,13 +30,14 @@ function describeBot(b: BotRecord): string {
 }
 
 export const actions: Record<string, BotAction> = {
-	create: {
+	"bot-create": {
 		summary:
-			"Create a bot: omp bot create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id]",
+			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id]",
 		async run(args, flags) {
 			const [name] = args;
 			const role = str(flags, "role");
-			if (!name || role === undefined) return fail("Usage: omp bot create <name> --role <text> [--repo <path>]", 2);
+			if (!name || role === undefined)
+				return fail("Usage: omp automation bot-create <name> --role <text> [--repo <path>]", 2);
 			const repo = str(flags, "repo");
 			const store = openBotStore();
 			let bot: BotRecord;
@@ -75,16 +76,8 @@ export const actions: Record<string, BotAction> = {
 			return 0;
 		},
 	},
-	list: {
-		summary: "List bots: omp bot list [--json]",
-		async run(_args, flags) {
-			const bots = await openBotStore().list();
-			emit(flags, bots, bots.length ? bots.map(describeBot).join("\n") : `No bots in ${botsRoot()}`);
-			return 0;
-		},
-	},
-	show: {
-		summary: "Show a bot with its memory and artifact counts: omp bot show <name> [--json]",
+	"bot-show": {
+		summary: "Show a bot with its memory and artifact counts: omp automation bot-show <name> [--json]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -105,8 +98,8 @@ export const actions: Record<string, BotAction> = {
 			return 0;
 		},
 	},
-	rm: {
-		summary: "Delete a bot, its records and its worktree: omp bot rm <name> --yes",
+	"bot-rm": {
+		summary: "Delete a bot, its records and its worktree: omp automation bot-rm <name> --yes",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -122,12 +115,12 @@ export const actions: Record<string, BotAction> = {
 			return 0;
 		},
 	},
-	rename: {
-		summary: "Rename a bot: omp bot rename <name> <new-name>",
+	"bot-rename": {
+		summary: "Rename a bot: omp automation bot-rename <name> <new-name>",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
-			if (!args[1]) return fail("Usage: omp bot rename <name> <new-name>", 2);
+			if (!args[1]) return fail("Usage: omp automation bot-rename <name> <new-name>", 2);
 			try {
 				const next = await openBotStore().update(bot.id, { name: args[1] }, bot.revision);
 				emit(flags, next, `Renamed ${bot.name} to ${next.name}`);
@@ -139,7 +132,7 @@ export const actions: Record<string, BotAction> = {
 	},
 	memory: {
 		summary:
-			"Inspect or edit a bot's memory: omp bot memory <name> [list | context | add --kind fact|note|link [--key k] --text t | edit <id> --text t | rm <id>]",
+			"Inspect or edit a bot's memory: omp automation memory <name> [list | context | add --kind fact|note|link [--key k] --text t | edit <id> --text t | rm <id>]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -167,7 +160,7 @@ export const actions: Record<string, BotAction> = {
 						const kind = (str(flags, "kind") ?? "note") as MemoryKind;
 						const text = str(flags, "text");
 						if (!["fact", "note", "link"].includes(kind) || text === undefined) {
-							return fail("Usage: omp bot memory <name> add --kind fact|note|link [--key k] --text t", 2);
+							return fail("Usage: omp automation memory <name> add --kind fact|note|link [--key k] --text t", 2);
 						}
 						const entry = await writeMemory(bot.id, {
 							kind,
@@ -180,13 +173,14 @@ export const actions: Record<string, BotAction> = {
 					}
 					case "edit": {
 						const text = str(flags, "text");
-						if (!id || text === undefined) return fail("Usage: omp bot memory <name> edit <id> --text t", 2);
+						if (!id || text === undefined)
+							return fail("Usage: omp automation memory <name> edit <id> --text t", 2);
 						const entry = await editMemory(bot.id, id, text);
 						emit(flags, entry, `Edited ${entry.id}`);
 						return 0;
 					}
 					case "rm": {
-						if (!id) return fail("Usage: omp bot memory <name> rm <id>", 2);
+						if (!id) return fail("Usage: omp automation memory <name> rm <id>", 2);
 						await deleteMemory(bot.id, id);
 						emit(flags, { removed: id }, `Removed ${id}`);
 						return 0;
@@ -200,12 +194,12 @@ export const actions: Record<string, BotAction> = {
 		},
 	},
 	artifacts: {
-		summary: "List a bot's artifacts or print one: omp bot artifacts <name> [show <artifact> [--version n]]",
+		summary: "List a bot's artifacts or print one: omp automation artifacts <name> [show <artifact> [--version n]]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
 			if (args[1] === "show") {
-				if (!args[2]) return fail("Usage: omp bot artifacts <name> show <artifact> [--version n]", 2);
+				if (!args[2]) return fail("Usage: omp automation artifacts <name> show <artifact> [--version n]", 2);
 				const v = str(flags, "version");
 				try {
 					const found = await readArtifact(bot.id, args[2], v === undefined ? undefined : Number(v));

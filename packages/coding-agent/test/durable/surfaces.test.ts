@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { appendBotEvent, openBotStore, readBotEvents, setBotsRoot } from "../../src/durable/store";
-import { followEvents, nextRoutineFire, statusRows, type SurfaceDeps } from "../../src/durable/surfaces";
+import { nextRoutineFire, statusRows, type SurfaceDeps } from "../../src/durable/surfaces";
 import { openWakeQueue } from "../../src/durable/wakes";
 
 let tmp: string;
@@ -60,23 +60,6 @@ describe("status rows", () => {
 		const rb = rows.find(r => r.id === b)!;
 		expect(rb.nextWakeAt).toBeUndefined();
 		expect(rb.budget).toBeUndefined();
-	});
-});
-
-describe("follow", () => {
-	it("merges bot journals in time order, keyed by bot", async () => {
-		await appendBotEvent(a, "run_start", { n: 1 }, { root, now: () => 10 });
-		await appendBotEvent(b, "run_start", { n: 2 }, { root, now: () => 15 });
-		await appendBotEvent(a, "run_end", { n: 3 }, { root, now: () => 30 });
-		await appendBotEvent(b, "run_end", { n: 4 }, { root, now: () => 20 });
-		const events = await followEvents(deps);
-		expect(events.map(e => [e.botId, e.data.n])).toEqual([
-			[a, 1],
-			[b, 2],
-			[b, 4],
-			[a, 3],
-		]);
-		expect((await followEvents(deps, { limit: 1 })).map(e => e.data.n)).toEqual([4, 3]);
 	});
 });
 

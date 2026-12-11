@@ -1,6 +1,6 @@
 /**
- * Activity surfaces (D13): one status row per bot (state, next wake, budget, last result) and a follow view
- * merging the tail of every bot's journal in time order, keyed by bot.
+ * Activity surfaces (D13): one status row per bot (state, next wake, budget, last result), the
+ * last result read from the bot-tagged automation journal.
  */
 import type { BudgetSnapshot } from "../budget/visibility";
 import { nextCronFire } from "./routines";
@@ -59,25 +59,6 @@ export async function statusRows(deps: SurfaceDeps): Promise<StatusRow[]> {
 			return row;
 		}),
 	);
-}
-
-/** The last `limit` events per bot, merged oldest→newest (stable on ties by bot order). */
-export async function followEvents(
-	deps: SurfaceDeps,
-	opts: { limit?: number; bots?: BotId[] } = {},
-): Promise<BotEvent[]> {
-	const limit = opts.limit ?? 50;
-	const bots = opts.bots ?? (await deps.listBots()).map(b => b.id);
-	const perBot = await Promise.all(bots.map(id => deps.readEvents(id, limit)));
-	return perBot
-		.flatMap((events, b) => events.map((event, i) => ({ event, b, i })))
-		.sort((x, y) => x.event.ts - y.event.ts || x.b - y.b || x.i - y.i)
-		.map(x => x.event);
-}
-
-export function formatEvent(e: BotEvent, names: Map<BotId, string>): string {
-	const preview = JSON.stringify(e.data);
-	return `${new Date(e.ts).toISOString()} [${names.get(e.botId) ?? e.botId}] ${e.type} ${preview.length > 160 ? `${preview.slice(0, 157)}...` : preview}`;
 }
 
 export function formatStatusRow(r: StatusRow): string {

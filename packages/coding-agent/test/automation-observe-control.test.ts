@@ -1,13 +1,27 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { ApprovalRegistry, createControlObservation } from "../src/automation/observe-control";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+	ApprovalRegistry,
+	createControlObservation,
+	decideBotApproval,
+	listBotApprovals,
+} from "../src/automation/observe-control";
 import type { ObservationContext } from "../src/automation/observe-context";
 import { ObservationJournal } from "../src/automation/observation";
+import { openInboxItem } from "../src/durable/inbox";
+import { openBotStore, readBotEvents, setBotsRoot } from "../src/durable/store";
 import type { AgentSession } from "../src/session/agent-session";
 import { AgentRegistry } from "../src/registry/agent-registry";
 
 afterEach(() => AgentRegistry.resetGlobalForTests());
 
-function setup(session: Partial<AgentSession> = {}, interrupt?: ObservationContext["interrupt"]) {
+function setup(
+	session: Partial<AgentSession> = {},
+	interrupt?: ObservationContext["interrupt"],
+	botApprovals?: Parameters<typeof createControlObservation>[2],
+) {
 	const journal = new ObservationJournal("s1", { dir: null });
 	const approvals = new ApprovalRegistry(journal, () => 1_000);
 	const ctx: ObservationContext = {
@@ -17,7 +31,7 @@ function setup(session: Partial<AgentSession> = {}, interrupt?: ObservationConte
 		approve: async () => "ok",
 		interrupt: interrupt ?? (async () => ({ wasStreaming: false, stopped: [] })),
 	};
-	return { journal, approvals, module: createControlObservation(ctx, approvals) };
+	return { journal, approvals, module: createControlObservation(ctx, approvals, botApprovals) };
 }
 
 async function drain(journal: ObservationJournal) {
@@ -127,5 +141,35 @@ describe("control observation", () => {
 		const value = result.ok ? JSON.stringify(result.value) : "";
 		expect(value.length).toBeLessThan(10_000);
 		expect(value).toContain('"messageLength":');
+	});
+});
+
+describe("bot inbox approvals", () => {
+	it("lists persisted inbox items beside host approvals and decides them once", async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-bot-approvals-"));
+		setBotsRoot(root);
+		try {
+			const bot = await openBotStore().create({ name: "alpha", role: "r", cwd: root });
+			const item = await openInboxItem(bot.id, { kind: "tool", title: "rm", effect: "rm -rf x", ttlMs: 60_000 });
+			const { approvals, module } = setup({}, undefined, () => listBotApprovals(bot.id));
+			const hostId = approvals.open("prompt", "Run prompt?", "x", 30_000);
+			const listed = await module.ops.approvals.handler({});
+			expect(listed).toEqual({
+				ok: true,
+				value: {
+					approvals: [
+						expect.objectContaining({ approvalId: hostId, kind: "prompt", state: "pending" }),
+						expect.objectContaining({ approvalId: item.id, kind: "bot:tool", state: "pending", botId: bot.id }),
+					],
+				},
+			});
+			expect((await decideBotApproval(item.id, false, "owner")).state).toBe("denied");
+			expect((await decideBotApproval(item.id, true, "late")).state).toBe("denied");
+			const ends = (await readBotEvents(bot.id)).filter(e => e.type === "approval_end");
+			expect(ends).toHaveLength(1);
+		} finally {
+			setBotsRoot(undefined);
+			fs.rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import {
 	appendBotEvent,
 	BotNameTaken,
+	botJournalDir,
 	openBotStore,
 	RevisionConflict,
 	readBotEvents,
@@ -65,7 +66,7 @@ describe("bot store", () => {
 		expect(mode(p.dir)).toBe(0o700);
 		expect(mode(p.record)).toBe(0o600);
 		await appendBotEvent(bot.id, "run_start", {});
-		expect(mode(p.journal)).toBe(0o600);
+		expect(mode(path.join(botJournalDir(), `${bot.id}.jsonl`))).toBe(0o600);
 	});
 });
 
@@ -77,19 +78,42 @@ describe("bot journal", () => {
 		expect(events).toEqual([{ ts: 5, botId: bot.id, type: "run_end", data: { token: "[redacted]", note: "ok" } }]);
 	});
 
+	it("writes automation journal records tagged with the bot and no per-bot journal file", async () => {
+		const bot = await openBotStore().create({ name: "alpha", role: "r", cwd: "/tmp" });
+		await appendBotEvent(bot.id, "wake_due", { wakeId: "w1" }, { now: () => 7, sessionId: "sess-1" });
+		await appendBotEvent(bot.id, "run_start", {}, { now: () => 8, sessionId: "sess-1" });
+		const lines = fs
+			.readFileSync(path.join(botJournalDir(), "sess-1.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map(line => JSON.parse(line));
+		expect(lines).toEqual([
+			{ sequence: 1, at: 7, sessionId: "sess-1", type: "wake_due", ids: { botId: bot.id }, data: { wakeId: "w1" } },
+			{ sequence: 2, at: 8, sessionId: "sess-1", type: "run_start", ids: { botId: bot.id }, data: {} },
+		]);
+		expect(fs.readdirSync(openBotStore().paths(bot.id).dir).filter(f => f.startsWith("journal"))).toEqual([]);
+	});
+
+	it("reads only the bot's events across sessions, including host events tagged with it", async () => {
+		const store = openBotStore();
+		const a = await store.create({ name: "alpha", role: "r", cwd: "/tmp" });
+		const b = await store.create({ name: "beta", role: "r", cwd: "/tmp" });
+		await appendBotEvent(a.id, "wake_due", {}, { now: () => 1 });
+		await appendBotEvent(b.id, "wake_due", {}, { now: () => 2 });
+		await appendBotEvent(a.id, "run_end", { result: "ok" }, { now: () => 3, sessionId: "host-sess" });
+		expect((await readBotEvents(a.id)).map(e => [e.ts, e.type])).toEqual([
+			[1, "wake_due"],
+			[3, "run_end"],
+		]);
+	});
+
 	it("rotates past the size cap keeping one generation", async () => {
 		const bot = await openBotStore().create({ name: "alpha", role: "r", cwd: "/tmp" });
-		const opts = { maxBytes: 200 };
+		const opts = { maxBytes: 300 };
 		for (let i = 0; i < 10; i++) await appendBotEvent(bot.id, "wake_due", { i, pad: "x".repeat(60) }, opts);
-		const journal = openBotStore().paths(bot.id).journal;
-		const dir = path.dirname(journal);
-		expect(
-			fs
-				.readdirSync(dir)
-				.filter(f => f.startsWith("journal.jsonl") && !f.endsWith(".lock"))
-				.sort(),
-		).toEqual(["journal.jsonl", "journal.jsonl.1"]);
-		expect(fs.statSync(journal).size).toBeLessThanOrEqual(200);
+		const journal = path.join(botJournalDir(), `${bot.id}.jsonl`);
+		expect(fs.readdirSync(botJournalDir()).sort()).toEqual([`${bot.id}.jsonl`, `${bot.id}.jsonl.1`]);
+		expect(fs.statSync(journal).size).toBeLessThanOrEqual(300);
 		const events = await readBotEvents(bot.id);
 		expect(events.at(-1)?.data.i).toBe(9);
 		expect(events.length).toBeLessThan(10);

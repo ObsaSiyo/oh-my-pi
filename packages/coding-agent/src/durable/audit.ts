@@ -1,6 +1,6 @@
 /**
  * Audit trail export for one bot (D16): wake → approval → run → tools → artifacts → spend, as redacted
- * JSONL ordered by time. Sources are the bot journal, its inbox, the linked budget ledger and the
+ * JSONL ordered by time. Sources are the automation journal (events tagged with the bot), its inbox, the linked budget ledger and the
  * session/artifact files it references (by path, not content).
  */
 import * as fs from "node:fs/promises";

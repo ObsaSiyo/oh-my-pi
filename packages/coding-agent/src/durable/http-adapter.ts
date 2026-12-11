@@ -236,7 +236,7 @@ export function createAdapterHandler(deps: AdapterDeps): (req: Request) => Promi
 /** Start the adapter on 127.0.0.1; refuses unless the owner enabled it. */
 export async function startHttpAdapter(deps: AdapterDeps, opts: { port?: number } = {}) {
 	const config = await readAdapterConfig(deps.botsRoot);
-	if (!config.enabled) throw new Error("The HTTP adapter is disabled. Enable it with `omp bot adapter-enable`.");
+	if (!config.enabled) throw new Error("The HTTP adapter is disabled. Enable it with `omp automation adapter-enable`.");
 	const handler = createAdapterHandler(deps);
 	return Bun.serve({ hostname: LOCAL_HOST, port: opts.port ?? config.port, fetch: handler });
 }

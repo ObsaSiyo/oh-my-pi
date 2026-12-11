@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { AutomationResult } from "../../src/automation/local-endpoint";
 import type { ChildExit, ChildSpawn, ManagedChild, ManagedChildState } from "../../src/daemon/module";
 import {
 	handback,
@@ -21,6 +22,9 @@ class FakeProc {
 	readonly exited: Promise<ChildExit>;
 	#sink: ((chunk: Uint8Array) => void) | undefined;
 	#pending: Uint8Array[] = [];
+	#results = new Map<number, PromiseWithResolvers<AutomationResult<unknown>>>();
+	#key = 0;
+	#ended = false;
 	constructor(spec: ChildSpawn) {
 		const proc = Bun.spawn([process.execPath, FIXTURE, ...spec.args], {
 			cwd: spec.cwd,
@@ -32,11 +36,34 @@ class FakeProc {
 		this.proc = proc;
 		this.exited = proc.exited.then(code => ({ exitCode: code }));
 		void (async () => {
+			const decoder = new TextDecoder();
+			let buffer = "";
 			for await (const chunk of proc.stdout) {
+				buffer += decoder.decode(chunk, { stream: true });
+				for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+					const frame = JSON.parse(buffer.slice(0, nl));
+					buffer = buffer.slice(nl + 1);
+					if (frame.type === "test_automation_result") this.#results.get(frame.key)?.resolve(frame.result);
+				}
 				if (this.#sink) this.#sink(chunk);
 				else this.#pending.push(chunk);
 			}
+			// A dead host answers nothing: its pending and later requests fail like a closed socket.
+			this.#ended = true;
+			for (const pending of this.#results.values()) pending.reject(new Error("endpoint closed without answering"));
 		})();
+	}
+	/** The fixture's fake automation endpoint. */
+	automation(req: Record<string, unknown>): Promise<AutomationResult<unknown>> {
+		const key = ++this.#key;
+		const pending = Promise.withResolvers<AutomationResult<unknown>>();
+		if (this.#ended) pending.reject(new Error(`No automation endpoint for pid ${this.proc.pid}`));
+		this.#results.set(key, pending);
+		if (!this.#ended) {
+			this.proc.stdin.write(`${JSON.stringify({ type: "test_automation", key, req })}\n`);
+			this.proc.stdin.flush();
+		}
+		return pending.promise;
 	}
 	attach(sink: ((chunk: Uint8Array) => void) | undefined): void {
 		this.#sink = sink;
@@ -110,7 +137,7 @@ function bot(id: string, patch: Partial<BotRecord> = {}): BotRecord {
 
 function harness(
 	mode: string,
-	opts: { concurrency?: number; procs?: Map<number, FakeProc>; queue?: WakeQueue } = {},
+	opts: { concurrency?: number; procs?: Map<number, FakeProc>; queue?: WakeQueue; env?: Record<string, string> } = {},
 ): Harness {
 	const bots = new Map<string, BotRecord>();
 	const events: Harness["events"] = [];
@@ -140,7 +167,7 @@ function harness(
 		},
 		adoptChild: state => procs.get(state.pid)?.view(),
 		command: { application: process.execPath, args: [] },
-		env: { ...(process.env as Record<string, string>), FAKE_RPC_MODE: mode, FAKE_RPC_LOG: logFile },
+		env: { ...(process.env as Record<string, string>), FAKE_RPC_MODE: mode, FAKE_RPC_LOG: logFile, ...opts.env },
 		bots: {
 			get: id => bots.get(id),
 			update(id, patch, expectedRevision) {
@@ -153,6 +180,11 @@ function harness(
 		},
 		journal(botId, type, data) {
 			events.push({ botId, type, data });
+		},
+		automation(pid, request) {
+			const proc = procs.get(pid);
+			if (!proc) return Promise.reject(new Error(`No automation endpoint for pid ${pid}`));
+			return proc.automation(request);
 		},
 		wakes: queue,
 		inbox: {
@@ -208,7 +240,7 @@ const killAll = (h: Harness) => {
 };
 
 describe("Supervisor", () => {
-	it("delivers a due wake as an RPC prompt carrying its requestId, then settles the bot", async () => {
+	it("delivers a due wake through the child's automation endpoint with its requestId, then settles the bot", async () => {
 		const h = harness("ok");
 		h.bots.set("b1", bot("b1", { sessionFile: "/sessions/old.jsonl" }));
 		const w = wake(h, "b1", "req-1");
@@ -221,8 +253,14 @@ describe("Supervisor", () => {
 		expect(spec.cwd).toBe(root);
 		expect(spec.args).toEqual(["--mode", "rpc", "--session", "/sessions/old.jsonl"]);
 		expect(spec.env.OMP_BOT_ID).toBe("b1");
-		const prompt = received(h).find(m => m.type === "prompt");
-		expect(prompt).toMatchObject({ id: "req-1", message: "do req-1" });
+		const log = received(h);
+		expect(log.findIndex(m => m.type === "set_automation" && m.enabled === true)).toBeGreaterThan(0);
+		expect(log.find(m => m.type === "queued_prompt")).toEqual({
+			type: "queued_prompt",
+			requestId: "req-1",
+			prompt: "do req-1",
+		});
+		expect(log.some(m => m.type === "prompt")).toBe(false);
 		expect(h.queue.get(w.id)?.status).toBe("delivered");
 		expect(h.bots.get("b1")).toMatchObject({ state: "idle", sessionFile: "/sessions/s1.jsonl" });
 		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_end"]);
@@ -266,6 +304,74 @@ describe("Supervisor", () => {
 		});
 		killAll(h);
 		await sup.stop("test");
+	});
+
+	it("approves the endpoint's confirmation of its own queue_prompt without an inbox item", async () => {
+		const h = harness("endpoint-confirm");
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-self");
+		let opened = false;
+		h.deps.inbox.openInboxItem = () => {
+			opened = true;
+			throw new Error("inbox must not be asked");
+		};
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect((await run.done).status).toBe("completed");
+		expect(opened).toBe(false);
+		expect(received(h).find(m => m.type === "extension_ui_response")).toEqual({
+			type: "extension_ui_response",
+			id: "ui-auto",
+			confirmed: true,
+		});
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("puts a wake the endpoint refused as busy back with backoff, without running it", async () => {
+		const h = harness("ok", { env: { FAKE_ENDPOINT_ERROR: "busy" } });
+		h.bots.set("b1", bot("b1"));
+		const w = wake(h, "b1", "req-busy");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect(await run.done).toEqual({ status: "retry", error: "busy: fake busy" });
+		expect(h.queue.get(w.id)).toMatchObject({ status: "pending", dueAt: 3_000, attempts: 1 });
+		expect(received(h).some(m => m.type === "queued_prompt")).toBe(false);
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_end"]);
+		expect(h.events[1].data).toMatchObject({ status: "retry", retryAt: 3_000 });
+		expect(h.bots.get("b1")?.state).toBe("idle");
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("fails a wake for good when the endpoint denies it", async () => {
+		const h = harness("ok", { env: { FAKE_ENDPOINT_ERROR: "denied" } });
+		h.bots.set("b1", bot("b1"));
+		const w = wake(h, "b1", "req-denied");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect(await run.done).toEqual({ status: "failed", error: "denied: fake denied" });
+		expect(h.queue.get(w.id)?.status).toBe("failed");
+		expect(h.events[1]).toMatchObject({ type: "run_end", data: { status: "failed", error: "denied: fake denied" } });
+		expect(await sup.tick()).toHaveLength(0);
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("records the running child's endpoint for --bot and clears it when the child exits", async () => {
+		const h = harness("ok");
+		const hosts = new Map<string, { pid: number; sessionId: string }>();
+		h.deps.hosts = { set: (id, host) => void hosts.set(id, host), clear: id => void hosts.delete(id) };
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-host");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		await run.done;
+		const pid = [...h.procs.keys()][0];
+		expect(hosts.get("b1")).toEqual({ pid, sessionId: "s1" });
+		await sup.stop("test");
+		await h.procs.get(pid)!.exited;
+		expect(hosts.has("b1")).toBe(false);
 	});
 
 	it("runs one wake per bot at a time and honours the global concurrency limit", async () => {

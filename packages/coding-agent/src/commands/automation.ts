@@ -1,14 +1,24 @@
 /**
- * Read, follow or control a running interactive session through its local automation endpoint:
- * /loop, /schedule, /goal and the prompt queue, plus events, subagents, jobs, todos, approvals,
- * cancels, request traces and logs.
+ * `omp automation`: read, follow or control a running session through its local automation endpoint
+ * (/loop, /schedule, /goal, the prompt queue, events, subagents, jobs, todos, approvals, cancels,
+ * traces, logs), and run unattended automation (bots): records, wakes, routines, the supervisor,
+ * the approval inbox and handoffs. `--bot <name>` targets a running bot's host session.
  */
 import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
-import { automationHelp as commandHelp } from "../cli/command-help";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { MAX_WAIT_MS } from "../automation/observation";
+import { type ApprovalRecord, listBotApprovals } from "../automation/observe-control";
+import { automationHelp as commandHelp } from "../cli/command-help";
+import { actions as inboxActions } from "../durable/cli/inbox";
+import { actions as storeActions } from "../durable/cli/store";
+import { actions as supervisorActions } from "../durable/cli/supervisor";
+import { actions as surfacesActions } from "../durable/cli/surfaces";
+import { actions as wakesActions } from "../durable/cli/wakes";
+import { botHost } from "../durable/hosts";
+import { openBotStore } from "../durable/store";
+import type { BotAction, BotFlags } from "../durable/types";
 
-const ACTIONS = [
+const ENDPOINT_ACTIONS = [
 	"status",
 	"events",
 	"queue",
@@ -35,19 +45,108 @@ const ACTIONS = [
 	"budget-show",
 	"budget-raise",
 ] as const;
+type EndpointAction = (typeof ENDPOINT_ACTIONS)[number];
+
+/**
+ * Merge action tables; two tables claiming one action name is a programming error, caught when
+ * the command loads.
+ */
+export function mergeActionTables(tables: Record<string, Record<string, BotAction>>): Record<string, BotAction> {
+	const merged: Record<string, BotAction> = {};
+	const owner: Record<string, string> = {};
+	for (const [table, entries] of Object.entries(tables)) {
+		for (const [name, action] of Object.entries(entries)) {
+			if (Object.hasOwn(merged, name)) {
+				throw new Error(`omp automation action "${name}" is defined by both ${owner[name]} and ${table}`);
+			}
+			merged[name] = action;
+			owner[name] = table;
+		}
+	}
+	return merged;
+}
+
+const endpointPlaceholder: BotAction = { summary: "", run: async () => 0 };
+
+/** Bot actions; merged against the endpoint action names so neither can shadow the other. */
+const BOT_ACTIONS: Record<string, BotAction> = (() => {
+	const merged = mergeActionTables({
+		endpoint: Object.fromEntries(ENDPOINT_ACTIONS.map(name => [name, endpointPlaceholder])),
+		store: storeActions,
+		wakes: wakesActions,
+		supervisor: supervisorActions,
+		inbox: inboxActions,
+		surfaces: surfacesActions,
+	});
+	for (const name of ENDPOINT_ACTIONS) delete merged[name];
+	return merged;
+})();
+
+/** Flags that never take a value, so `bot-rm --yes alpha` keeps `alpha` positional. */
+const BOOLEAN_FLAGS: Record<string, true> = {
+	yes: true,
+	json: true,
+	force: true,
+	all: true,
+	help: true,
+	daemon: true,
+	save: true,
+	"no-attach": true,
+	"dry-run": true,
+};
+
+/** Split bot-action argv into the action, its positionals and its flags. */
+export function parseBotArgv(argv: string[]): { action: string | undefined; args: string[]; flags: BotFlags } {
+	const positionals: string[] = [];
+	const flags: BotFlags = {};
+	for (let i = 0; i < argv.length; i++) {
+		const token = argv[i];
+		if (!token.startsWith("--") || token === "--") {
+			positionals.push(token);
+			continue;
+		}
+		const eq = token.indexOf("=");
+		if (eq > 0) {
+			flags[token.slice(2, eq)] = token.slice(eq + 1);
+			continue;
+		}
+		const key = token.slice(2);
+		const next = argv[i + 1];
+		if (BOOLEAN_FLAGS[key] || next === undefined || next.startsWith("--")) flags[key] = true;
+		else {
+			flags[key] = next;
+			i++;
+		}
+	}
+	const [action, ...args] = positionals;
+	return { action, args, flags };
+}
+
+function usage(): string {
+	const names = [...ENDPOINT_ACTIONS, ...Object.keys(BOT_ACTIONS)];
+	const width = Math.max(...names.map(k => k.length));
+	const rows = Object.entries(BOT_ACTIONS)
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([name, a]) => `  ${name.padEnd(width)}  ${a.summary}`);
+	return `Usage: omp automation <action> [args] [--flags]\n\n${commandHelp.description}\n\nSession actions (see --help): ${ENDPOINT_ACTIONS.join(", ")}\n\nBot actions:\n${rows.join("\n")}\n`;
+}
 
 export default class Automation extends Command {
 	static description = commandHelp.description;
+	static strict = false;
 
 	static args = {
 		action: Args.string({
-			description: `One of: ${ACTIONS.join(", ")} (default status)`,
+			description: `One of: ${ENDPOINT_ACTIONS.join(", ")} (default status); bot actions: ${Object.keys(BOT_ACTIONS).join(", ")}; \`help\` lists them all`,
 			required: false,
-			options: [...ACTIONS],
 		}),
 	};
 
 	static flags = {
+		bot: Flags.string({
+			description: "Target a running bot's host session (endpoint actions); filter approvals to one bot",
+		}),
+		all: Flags.boolean({ description: "Include decided and expired bot inbox items (approvals)" }),
 		pid: Flags.integer({ description: "Host process when several sessions publish an endpoint" }),
 		session: Flags.string({ description: "Session id from `status`; required for every change" }),
 		prompt: Flags.string({
@@ -101,19 +200,51 @@ export default class Automation extends Command {
 		"omp automation logs --level warn --limit 50",
 		"omp automation budget-show",
 		"omp automation budget-raise --session <id> --ceiling 20 --request-id raise-1",
+		"omp automation bot-create triage --role 'triage new issues' --repo .",
+		"omp automation routine-add triage hourly --every 1h --prompt 'triage new issues'",
+		"omp automation serve --daemon",
+		"omp automation bots",
+		"omp automation events --follow --bot triage",
+		"omp automation approvals",
+		"omp automation approve <id>",
 	];
 
 	async run(): Promise<void> {
-		const { args, flags } = await this.parse(Automation);
-		const action = (args.action ?? "status") as (typeof ACTIONS)[number];
-		if (action === "events" && flags.follow) {
-			await followEvents(flags.pid, flags.after);
+		const first = this.argv[0];
+		if (first === "help") {
+			process.stdout.write(usage());
 			return;
 		}
-		const request = automationRequest(action, flags);
+		if (first !== undefined && Object.hasOwn(BOT_ACTIONS, first)) {
+			const { args, flags } = parseBotArgv(this.argv);
+			process.exitCode = await BOT_ACTIONS[first].run(args, flags);
+			return;
+		}
+		const { args, flags } = await this.parse(Automation);
+		const action = args.action ?? "status";
+		if (!(ENDPOINT_ACTIONS as readonly string[]).includes(action)) {
+			throw new CliUsageError(`Unknown automation action: ${action} (see omp automation help)`);
+		}
+		let target: { pid: number | undefined; session: string | undefined };
+		try {
+			target = await resolveTarget(flags.bot, flags.pid, flags.session);
+		} catch (error) {
+			process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
+			process.exitCode = 1;
+			return;
+		}
+		if (action === "approvals") {
+			await listApprovals(flags.bot, target.pid, flags.all === true);
+			return;
+		}
+		if (action === "events" && flags.follow) {
+			await followEvents(target.pid, flags.after);
+			return;
+		}
+		const request = automationRequest(action as EndpointAction, { ...flags, session: target.session });
 		let result: AutomationResult<unknown>;
 		try {
-			result = await requestAutomation(request, { pid: flags.pid });
+			result = await requestAutomation(request, { pid: target.pid });
 		} catch (error) {
 			process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
 			process.exitCode = 1;
@@ -122,6 +253,59 @@ export default class Automation extends Command {
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 		if (!result.ok) process.exitCode = 1;
 	}
+}
+
+/** Resolve a bot name or id to its id; throws on an unknown bot. */
+async function botId(nameOrId: string): Promise<string> {
+	const bot = await openBotStore().get(nameOrId);
+	if (!bot) throw new Error(`Unknown bot: ${nameOrId}`);
+	return bot.id;
+}
+
+/**
+ * The host and session an endpoint action talks to: `--bot` resolves to the bot's running child
+ * host and its session (an explicit `--session` still wins); otherwise `--pid`/`--session` as given.
+ */
+async function resolveTarget(
+	bot: string | undefined,
+	pid: number | undefined,
+	session: string | undefined,
+): Promise<{ pid: number | undefined; session: string | undefined }> {
+	if (bot === undefined) return { pid, session };
+	const host = await botHost(await botId(bot));
+	if (!host) throw new Error(`Bot ${bot} is not running (see omp automation bots)`);
+	return { pid: host.pid, session: session ?? host.sessionId };
+}
+
+/**
+ * `approvals`: one list of the live host's approvals (when a host is reachable) and the persisted
+ * bot inbox items (`bot:<kind>`), pending ones unless `all`. A live host that serves a bot already
+ * lists that bot's inbox items; each approval appears once.
+ */
+async function listApprovals(bot: string | undefined, pid: number | undefined, all: boolean): Promise<void> {
+	let live: ApprovalRecord[] = [];
+	let liveError: string | undefined;
+	try {
+		const result = await requestAutomation({ op: "approvals" }, { pid });
+		if (!result.ok) {
+			process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+			process.exitCode = 1;
+			return;
+		}
+		const value: unknown = result.value;
+		const approvals = value && typeof value === "object" ? Reflect.get(value, "approvals") : undefined;
+		if (Array.isArray(approvals)) live = approvals as ApprovalRecord[];
+	} catch (error) {
+		// No host (or an ambiguous one) leaves the persisted inbox, which needs none.
+		liveError = error instanceof Error ? error.message : String(error);
+	}
+	const inbox = (await listBotApprovals(bot === undefined ? undefined : await botId(bot))).filter(
+		record => all || record.state === "pending",
+	);
+	const seen = new Set(live.map(record => record.approvalId));
+	const approvals = [...live, ...inbox.filter(record => !seen.has(record.approvalId))];
+	const value = liveError === undefined ? { approvals } : { approvals, live: liveError };
+	process.stdout.write(`${JSON.stringify({ ok: true, value }, null, 2)}\n`);
 }
 
 /** The integer `field` of an endpoint result value, if it has one. */

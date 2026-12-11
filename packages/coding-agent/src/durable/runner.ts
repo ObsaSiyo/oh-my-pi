@@ -2,21 +2,27 @@
  * Durable-agent supervisor loop (D4, D7, D9).
  *
  * On a timer to the wake queue's `nextDueAt()` it takes due wakes and, per bot, runs
- * `omp --mode rpc` in the bot's workspace resuming its session, delivering the wake as an RPC
- * `prompt` whose id is the wake's requestId. The child's confirmations go to the inbox. A child
+ * `omp --mode rpc` in the bot's workspace resuming its session with the automation endpoint on
+ * (`set_automation`), and delivers the wake through that endpoint's `queue_prompt` with the wake's
+ * requestId (the endpoint dedupes it within the child's life; the delivered ledger across
+ * restarts). The endpoint's own confirmation for that request comes back to this RPC client and is
+ * approved here; every other confirmation goes to the inbox. A refusal that had no effect (busy,
+ * stale session, endpoint not up yet) puts the wake back with backoff; a denial fails it. A child
  * that dies mid-run interrupts the run: the wake fails for good and is never retried. An idle
  * child is closed after `idleMs`. One run per bot; at most `concurrency` runs overall.
  *
- * The loop is host-agnostic: the daemon `bots` module and `omp bot serve` inject spawn/adopt,
+ * The loop is host-agnostic: the daemon `bots` module and `omp automation serve` inject spawn/adopt,
  * clock and timers. Children survive a daemon re-exec through {@link Supervisor.detach}'s snapshot.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, tryAcquireFileLock } from "@oh-my-pi/pi-utils";
+import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { evaluateAdmission } from "../budget/admission";
 import type { ChildSpawn, ManagedChild, ManagedChildState } from "../daemon/module";
 import { defaultCollabDeps, defaultSurfaceDeps } from "./cli/surfaces";
 import { enqueueGoalResume } from "./goals";
+import { clearBotHost, writeBotHost } from "./hosts";
 import { readAdapterConfig, startHttpAdapter } from "./http-adapter";
 import { awaitDecision, decide, expireDue, openInboxItem, pauseForBudget, pending } from "./inbox";
 import { openRoutineStore } from "./routines";
@@ -50,6 +56,14 @@ const UI_METHODS_NEEDING_REPLY: Record<string, true> = {
 };
 const UPDATE_ATTEMPTS = 5;
 const MAX_EFFECT_CHARS = 4000;
+/** Deliveries refused without effect before the wake fails for good. */
+export const MAX_DELIVERY_ATTEMPTS = 6;
+const RETRY_BASE_MS = 2_000;
+const RETRY_MAX_MS = 5 * 60_000;
+/** Title of the endpoint's own `queue_prompt` confirmation (src/automation/host.ts). */
+const QUEUE_PROMPT_CONFIRM_TITLE = "Automation: send prompt?";
+/** Endpoint refusals that guarantee the prompt was not taken, so a later retry acts at most once. */
+const RETRYABLE_ERRORS: Record<string, true> = { busy: true, stale_session: true, unavailable: true };
 
 export interface BotRegistry {
 	get(id: BotId): BotRecord | undefined | Promise<BotRecord | undefined>;
@@ -61,7 +75,7 @@ export interface WakeSource {
 	dueWakes(now: number): WakeRecord[] | Promise<WakeRecord[]>;
 	markDelivering(id: string): unknown;
 	markDelivered(id: string): unknown;
-	markFailed(id: string, err: unknown, final?: boolean): unknown;
+	markFailed(id: string, err: unknown, final?: boolean, retryAt?: number): unknown;
 	nextDueAt(): number | undefined | Promise<number | undefined>;
 	/** Every wake (any status), to settle ones a dead supervisor left `delivering`. */
 	list(botId?: BotId): WakeRecord[] | Promise<WakeRecord[]>;
@@ -72,7 +86,7 @@ export interface SupervisorDeps {
 	setTimer(fn: () => void, ms: number): unknown;
 	clearTimer(handle: unknown): void;
 	spawn(spec: ChildSpawn): ManagedChild;
-	/** Re-attach to a child after a host re-exec; absent when the host cannot (`omp bot serve`). */
+	/** Re-attach to a child after a host re-exec; absent when the host cannot (`omp automation serve`). */
 	adoptChild?(state: ManagedChildState): ManagedChild | undefined;
 	/** How to run omp: the executable and the args before `--mode rpc`. */
 	command: { application: string; args: string[] };
@@ -80,6 +94,13 @@ export interface SupervisorDeps {
 	env: Record<string, string>;
 	bots: BotRegistry;
 	journal(botId: BotId, type: BotEventType, data: Record<string, unknown>): void | Promise<void>;
+	/** One request to the automation endpoint of the child with `pid`; rejects when none answers. */
+	automation(pid: number, request: AutomationRequest & { requestId?: string }): Promise<AutomationResult<unknown>>;
+	/** Where `--bot` finds a running bot's endpoint; absent in tests. */
+	hosts?: {
+		set(botId: BotId, host: { pid: number; sessionId: string }): void | Promise<void>;
+		clear(botId: BotId): void | Promise<void>;
+	};
 	wakes: WakeSource;
 	inbox: {
 		openInboxItem(
@@ -106,7 +127,8 @@ export interface SupervisorDeps {
 }
 
 export interface RunOutcome {
-	status: "completed" | "interrupted" | "failed";
+	/** `retry`: the endpoint refused without effect; the wake is pending again for a later tick. */
+	status: "completed" | "interrupted" | "failed" | "retry";
 	error?: string;
 }
 
@@ -134,6 +156,8 @@ interface Session {
 	idleTimer?: unknown;
 	ui: AbortController;
 	stateRequest?: string;
+	/** requestId of the wake whose `queue_prompt` awaits the endpoint's answer. */
+	delivering?: string;
 	closed: boolean;
 	/** Handed to a successor host: ignore its output and exit. */
 	detached?: boolean;
@@ -247,7 +271,10 @@ export class Supervisor {
 			this.#deps.clearTimer(session.idleTimer);
 			session.idleTimer = undefined;
 		}
-		if (!session) session = this.#attach(bot.id, this.#deps.spawn(this.#spawnSpec(bot)));
+		if (!session) {
+			session = this.#attach(bot.id, this.#deps.spawn(this.#spawnSpec(bot)));
+			send(session, { id: `automation-${++this.#seq}`, type: "set_automation", enabled: true });
+		}
 		const run = newRun(wake.id, wake.requestId);
 		session.run = run;
 		await this.#deps.journal(bot.id, "run_start", {
@@ -257,8 +284,51 @@ export class Supervisor {
 			pid: session.child.pid,
 		});
 		await this.#updateBot(bot.id, { state: "running" });
-		send(session, { id: wake.requestId, type: "prompt", message: wake.prompt });
+		await this.#deliver(session, run, wake);
 		return { botId: bot.id, wakeId: wake.id, done: run.result.promise };
+	}
+
+	/** Hand the wake to the child's automation endpoint; settle the run unless the prompt was taken. */
+	async #deliver(session: Session, run: Run, wake: WakeRecord): Promise<void> {
+		const pid = session.child.pid;
+		const ask = (request: AutomationRequest & { requestId?: string }) =>
+			this.#deps
+				.automation(pid, request)
+				.catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+		let result: AutomationResult<unknown> | Error;
+		session.delivering = wake.requestId;
+		try {
+			// Nothing is sent before status answers, so its failure (endpoint not up yet) had no effect.
+			const status = await ask({ op: "status" });
+			const sessionId =
+				!(status instanceof Error) && status.ok && isRecord(status.value) ? status.value.sessionId : undefined;
+			if (typeof sessionId === "string") {
+				await this.#deps.hosts?.set(session.botId, { pid, sessionId });
+				const request = { op: "queue_prompt", sessionId, prompt: wake.prompt, requestId: wake.requestId };
+				result = await ask(request);
+				// Outcome unknown: re-send while the host lives (its dedupe replays the first answer).
+				if (result instanceof Error && session.run === run && !((await ask({ op: "status" })) instanceof Error))
+					result = await ask(request);
+			} else if (status instanceof Error) result = { ok: false, error: "unavailable", message: status.message };
+			else if (status.ok)
+				result = { ok: false, error: "unavailable", message: "automation status had no sessionId" };
+			else result = status;
+		} finally {
+			session.delivering = undefined;
+		}
+		if (session.run !== run) return;
+		if (result instanceof Error) {
+			// The host stopped answering after the prompt may have been taken: end it, which
+			// interrupts the run (never redelivered).
+			session.child.kill();
+			return;
+		}
+		if (result.ok) return;
+		const error = `${result.error}: ${result.message}`;
+		if (RETRYABLE_ERRORS[result.error] && wake.attempts + 1 < MAX_DELIVERY_ATTEMPTS) {
+			const retryAt = this.#deps.now() + Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** wake.attempts);
+			await this.#finish(session, run, { status: "retry", error }, undefined, retryAt);
+		} else await this.#finish(session, run, { status: "failed", error });
 	}
 
 	#spawnSpec(bot: BotRecord): ChildSpawn {
@@ -304,9 +374,7 @@ export class Supervisor {
 	async #onFrame(session: Session, frame: Frame): Promise<void> {
 		const run = session.run;
 		if (frame.type === "response") {
-			if (run && frame.id === run.requestId && frame.success === false) {
-				await this.#finish(session, run, { status: "failed", error: String(frame.error ?? "prompt rejected") });
-			} else if (frame.id !== undefined && frame.id === session.stateRequest) {
+			if (frame.id !== undefined && frame.id === session.stateRequest) {
 				session.stateRequest = undefined;
 				const data = frame.data;
 				const sessionFile = isRecord(data) && typeof data.sessionFile === "string" ? data.sessionFile : undefined;
@@ -322,8 +390,12 @@ export class Supervisor {
 			return;
 		}
 		if (frame.type === "extension_ui_request" && typeof frame.id === "string") {
-			if (frame.method === "confirm") await this.#confirm(session, frame.id, frame);
-			else if (typeof frame.method === "string" && UI_METHODS_NEEDING_REPLY[frame.method])
+			if (frame.method === "confirm") {
+				// The endpoint confirming the supervisor's own queue_prompt: approved by the wake itself.
+				if (session.delivering && frame.title === QUEUE_PROMPT_CONFIRM_TITLE)
+					send(session, { type: "extension_ui_response", id: frame.id, confirmed: true });
+				else await this.#confirm(session, frame.id, frame);
+			} else if (typeof frame.method === "string" && UI_METHODS_NEEDING_REPLY[frame.method])
 				send(session, { type: "extension_ui_response", id: frame.id, cancelled: true });
 		}
 	}
@@ -353,16 +425,24 @@ export class Supervisor {
 		await this.#updateBot(session.botId, { state: "running" });
 	}
 
-	async #finish(session: Session, run: Run, outcome: RunOutcome, sessionFile?: string): Promise<void> {
+	async #finish(
+		session: Session,
+		run: Run,
+		outcome: RunOutcome,
+		sessionFile?: string,
+		retryAt?: number,
+	): Promise<void> {
 		if (session.run !== run) return;
 		session.run = undefined;
 		if (outcome.status === "completed") this.#deps.wakes.markDelivered(run.wakeId);
+		else if (outcome.status === "retry") this.#deps.wakes.markFailed(run.wakeId, outcome.error, false, retryAt);
 		else this.#deps.wakes.markFailed(run.wakeId, outcome.error, true);
 		await this.#deps.journal(session.botId, "run_end", {
 			wakeId: run.wakeId,
 			requestId: run.requestId,
 			status: outcome.status,
 			...(outcome.error ? { error: outcome.error } : {}),
+			...(retryAt !== undefined ? { retryAt } : {}),
 		});
 		const bot = await this.#updateBot(session.botId, {
 			state: "idle",
@@ -380,7 +460,10 @@ export class Supervisor {
 		session.closed = true;
 		session.ui.abort();
 		if (session.idleTimer !== undefined) this.#deps.clearTimer(session.idleTimer);
-		if (this.#sessions.get(session.botId) === session) this.#sessions.delete(session.botId);
+		if (this.#sessions.get(session.botId) === session) {
+			this.#sessions.delete(session.botId);
+			await this.#deps.hosts?.clear(session.botId);
+		}
 		this.#deps.onChange?.();
 		const run = session.run;
 		if (!run) return;
@@ -603,6 +686,8 @@ export function defaultSupervisorDeps(
 		env: childEnv(),
 		bots: { get: id => store.get(id), update: (id, p, r) => store.update(id, p, r) },
 		journal: appendBotEvent,
+		automation: (pid, request) => requestAutomation(request, { pid }),
+		hosts: { set: (botId, host) => writeBotHost(botId, host, root), clear: botId => clearBotHost(botId, root) },
 		wakes,
 		inbox: {
 			openInboxItem: (botId, input) => openInboxItem(botId, input),
@@ -669,7 +754,7 @@ export interface SupervisorStatus {
 	children: number[];
 }
 
-/** `<bots root>/supervisor.json`: the live supervisor's heartbeat, read by `omp bot supervisor-status`. */
+/** `<bots root>/supervisor.json`: the live supervisor's heartbeat, read by `omp automation supervisor-status`. */
 export function supervisorStatusFile(root: string = botsRoot()): string {
 	return path.join(root, "supervisor.json");
 }

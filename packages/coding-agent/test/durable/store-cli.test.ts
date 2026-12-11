@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { $ } from "bun";
-import { mergeActionTables, parseBotArgv, runBot } from "../../src/commands/bot";
+import Automation, { mergeActionTables, parseBotArgv } from "../../src/commands/automation";
 import { openBotStore, setBotsRoot } from "../../src/durable/store";
 
 let tmp: string;
@@ -24,7 +24,16 @@ async function omp(...argv: string[]): Promise<{ code: number; out: string; err:
 	const o = spyOn(process.stdout, "write").mockImplementation(c => (out.push(String(c)), true));
 	const e = spyOn(process.stderr, "write").mockImplementation(c => (err.push(String(c)), true));
 	try {
-		const code = await runBot(argv);
+		process.exitCode = 0;
+		let code: number;
+		try {
+			await new Automation(argv, { bin: "omp", version: "0.0.0", commands: new Map() }).run();
+			code = Number(process.exitCode ?? 0);
+		} catch (error) {
+			err.push(String(error));
+			code = 2;
+		}
+		process.exitCode = 0;
 		return { code, out: out.join(""), err: err.join("") };
 	} finally {
 		o.mockRestore();
@@ -32,7 +41,7 @@ async function omp(...argv: string[]): Promise<{ code: number; out: string; err:
 	}
 }
 
-describe("omp bot argv parsing", () => {
+describe("omp automation bot argv parsing", () => {
 	it("separates positionals, valued flags and boolean flags", () => {
 		expect(parseBotArgv(["rm", "--yes", "alpha", "--role=x y", "--model", "m"])).toEqual({
 			action: "rm",
@@ -42,26 +51,26 @@ describe("omp bot argv parsing", () => {
 	});
 });
 
-describe("omp bot store actions", () => {
+describe("omp automation bot store actions", () => {
 	it("creates, lists, shows, renames and removes a bot", async () => {
-		const created = await omp("create", "alpha", "--role", "be helpful", "--cwd", tmp, "--json");
+		const created = await omp("bot-create", "alpha", "--role", "be helpful", "--cwd", tmp, "--json");
 		expect(created.code).toBe(0);
 		const bot = JSON.parse(created.out);
 		expect(bot).toMatchObject({ name: "alpha", role: "be helpful", cwd: tmp, state: "idle" });
 
-		expect((await omp("create", "alpha", "--role", "r", "--cwd", tmp)).code).toBe(1);
-		expect(JSON.parse((await omp("list", "--json")).out).map((b: { name: string }) => b.name)).toEqual(["alpha"]);
-		expect((await omp("list")).out).toContain("alpha");
-		const shown = JSON.parse((await omp("show", "alpha", "--json")).out);
+		expect((await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp)).code).toBe(1);
+		expect(JSON.parse((await omp("bots", "--json")).out).map((b: { name: string }) => b.name)).toEqual(["alpha"]);
+		expect((await omp("bots")).out).toContain("alpha");
+		const shown = JSON.parse((await omp("bot-show", "alpha", "--json")).out);
 		expect(shown.bot.id).toBe(bot.id);
 
-		expect((await omp("rename", "alpha", "beta")).code).toBe(0);
-		expect((await omp("show", "alpha")).code).toBe(1);
+		expect((await omp("bot-rename", "alpha", "beta")).code).toBe(0);
+		expect((await omp("bot-show", "alpha")).code).toBe(1);
 
-		const refused = await omp("rm", "beta");
+		const refused = await omp("bot-rm", "beta");
 		expect(refused.code).toBe(2);
 		expect(refused.err).toMatch(/--yes/);
-		expect((await omp("rm", "beta", "--yes")).code).toBe(0);
+		expect((await omp("bot-rm", "beta", "--yes")).code).toBe(0);
 		expect(await openBotStore().list()).toEqual([]);
 	});
 
@@ -69,17 +78,17 @@ describe("omp bot store actions", () => {
 		const repo = path.join(tmp, "repo");
 		fs.mkdirSync(repo);
 		await $`git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m init`.cwd(repo);
-		const bot = JSON.parse((await omp("create", "alpha", "--role", "r", "--repo", repo, "--json")).out);
+		const bot = JSON.parse((await omp("bot-create", "alpha", "--role", "r", "--repo", repo, "--json")).out);
 		expect(bot.repo).toBe(repo);
 		expect(fs.existsSync(path.join(bot.cwd, ".git"))).toBe(true);
 		expect((await $`git branch --show-current`.cwd(bot.cwd).text()).trim()).toBe("bot/alpha");
-		expect((await omp("rm", "alpha", "--yes")).code).toBe(0);
+		expect((await omp("bot-rm", "alpha", "--yes")).code).toBe(0);
 		expect(fs.existsSync(bot.cwd)).toBe(false);
 		expect(await $`git worktree list`.cwd(repo).text()).not.toContain(bot.cwd);
 	});
 
 	it("manages memory and lists artifacts", async () => {
-		await omp("create", "alpha", "--role", "r", "--cwd", tmp);
+		await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp);
 		const added = await omp("memory", "alpha", "add", "--kind", "fact", "--key", "lang", "--text", "ts", "--json");
 		expect(added.code).toBe(0);
 		const entry = JSON.parse(added.out);
@@ -95,11 +104,11 @@ describe("omp bot store actions", () => {
 	it("reports unknown actions", async () => {
 		const r = await omp("frobnicate");
 		expect(r.code).toBe(2);
-		expect(r.err).toContain("create");
+		expect(r.err).toContain("Unknown automation action: frobnicate");
 	});
 });
 
-describe("omp bot action tables", () => {
+describe("omp automation bot action tables", () => {
 	it("refuses two slices defining the same action", () => {
 		const action = { summary: "s", run: async () => 0 };
 		expect(() => mergeActionTables({ store: { status: action }, surfaces: { status: action } })).toThrow(

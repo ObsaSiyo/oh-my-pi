@@ -5,17 +5,17 @@ import * as path from "node:path";
 import { installLaunchAgent, LAUNCHD_LABEL, launchAgentPlist, uninstallLaunchAgent } from "../../src/durable/launchd";
 
 describe("launchd agent", () => {
-	it("renders a keep-alive plist that runs `omp bot serve`, escaping XML", () => {
+	it("renders a keep-alive plist that runs `omp automation serve`, escaping XML", () => {
 		const xml = launchAgentPlist({
 			label: LAUNCHD_LABEL,
-			program: ["/opt/omp & co/omp", "bot", "serve"],
+			program: ["/opt/omp & co/omp", "automation", "serve"],
 			logFile: "/logs/<sup>.log",
 			env: { PATH: "/usr/bin:/bin" },
 		});
 		expect(xml).toStartWith('<?xml version="1.0" encoding="UTF-8"?>');
 		expect(xml).toContain(`<key>Label</key>\n\t<string>${LAUNCHD_LABEL}</string>`);
 		expect(xml).toContain(
-			"<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/opt/omp &amp; co/omp</string>\n\t\t<string>bot</string>\n\t\t<string>serve</string>\n\t</array>",
+			"<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/opt/omp &amp; co/omp</string>\n\t\t<string>automation</string>\n\t\t<string>serve</string>\n\t</array>",
 		);
 		expect(xml).toContain("<key>KeepAlive</key>\n\t<true/>");
 		expect(xml).toContain("<key>RunAtLoad</key>\n\t<true/>");
@@ -33,7 +33,7 @@ describe("launchd agent", () => {
 		const opts = {
 			home,
 			uid: 501,
-			program: ["/bin/omp", "bot", "serve"],
+			program: ["/bin/omp", "automation", "serve"],
 			logFile: "/l.log",
 			env: {},
 			launchctl: run,

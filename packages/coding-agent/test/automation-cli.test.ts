@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as localEndpoint from "../src/automation/local-endpoint";
 import type { AutomationRequest, AutomationResult } from "../src/automation/local-endpoint";
 import { MAX_WAIT_MS } from "../src/automation/observation";
+import * as observeControl from "../src/automation/observe-control";
 import Automation from "../src/commands/automation";
+import * as hosts from "../src/durable/hosts";
+import * as durableStore from "../src/durable/store";
 
 const config = { bin: "omp", version: "0.0.0", commands: new Map() };
 
@@ -116,5 +119,66 @@ describe("omp automation request shaping and exit codes", () => {
 		const spy = await runCli(["status", "--pid", "42"], () => ({ ok: true, value: {} }));
 		expect(spy.exitCode).toBe(0);
 		expect(localEndpoint.requestAutomation).toHaveBeenCalledWith({ op: "status" }, { pid: 42 });
+	});
+});
+
+describe("omp automation --bot and merged approvals", () => {
+	const bot = { id: "b-1", name: "triage" };
+	const stubBot = (host: { pid: number; sessionId: string } | undefined) => {
+		spyOn(durableStore, "openBotStore").mockReturnValue({
+			get: async (key: string) => (key === bot.name || key === bot.id ? bot : undefined),
+		} as unknown as ReturnType<typeof durableStore.openBotStore>);
+		spyOn(hosts, "botHost").mockImplementation(async id => (id === bot.id ? host : undefined));
+	};
+
+	it("routes endpoint actions to the bot's host pid and session", async () => {
+		stubBot({ pid: 77, sessionId: "bot-session" });
+		const run = await runCli(["queue", "--bot", "triage", "--prompt", "go"], () => ({ ok: true, value: {} }));
+		expect(run.exitCode).toBe(0);
+		expect(localEndpoint.requestAutomation).toHaveBeenCalledWith(
+			{ op: "queue_prompt", sessionId: "bot-session", prompt: "go" },
+			{ pid: 77 },
+		);
+	});
+
+	it("refuses a bot that is not running without contacting any host", async () => {
+		stubBot(undefined);
+		const run = await runCli(["status", "--bot", "triage"], () => ({ ok: true, value: {} }));
+		expect(run.requests).toEqual([]);
+		expect(run.stderr).toContain("not running");
+		expect(run.exitCode).toBe(1);
+	});
+
+	it("lists live and pending inbox approvals once each, inbox alone without a host", async () => {
+		const record = (approvalId: string, state: string) => ({
+			approvalId,
+			kind: "bot:routine",
+			title: "t",
+			effect: "e",
+			createdAt: 1,
+			timeoutMs: 10,
+			state,
+			botId: bot.id,
+		});
+		spyOn(observeControl, "listBotApprovals").mockResolvedValue([
+			record("in-1", "pending"),
+			record("in-2", "approved"),
+			record("live-dup", "pending"),
+		] as never);
+		const live = { ...record("live-dup", "pending"), kind: "bot:routine" };
+		const both = await runCli(["approvals"], () => ({ ok: true, value: { approvals: [live] } }));
+		expect(JSON.parse(both.stdout).value.approvals.map((a: { approvalId: string }) => a.approvalId)).toEqual([
+			"live-dup",
+			"in-1",
+		]);
+		mock.restore();
+		spyOn(observeControl, "listBotApprovals").mockResolvedValue([record("in-1", "pending")] as never);
+		const offline = await runCli(["approvals"], () => {
+			throw new Error("No interactive omp session publishes an automation endpoint");
+		});
+		expect(offline.exitCode).toBe(0);
+		expect(JSON.parse(offline.stdout).value.approvals.map((a: { approvalId: string }) => a.approvalId)).toEqual([
+			"in-1",
+		]);
 	});
 });

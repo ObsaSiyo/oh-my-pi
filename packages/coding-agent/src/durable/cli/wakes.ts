@@ -1,5 +1,5 @@
 /**
- * `omp bot` wake and routine actions: wake, wakes, routine-add, routine-list, routine-pause,
+ * `omp automation` wake and routine actions: wake, wakes, routine-add, routine-list, routine-pause,
  * routine-resume, routine-rm.
  */
 import { logger } from "@oh-my-pi/pi-utils";
@@ -81,7 +81,7 @@ function describeSchedule(s: RoutineRecord["schedule"]): string {
 
 function routineOp(op: "pauseRoutine" | "resumeRoutine" | "removeRoutine", action: string, verb: string): BotAction {
 	return {
-		summary: `${action}: omp bot ${action} <bot> <routine> (marks it ${verb})`,
+		summary: `${action}: omp automation ${action} <bot> <routine> (marks it ${verb})`,
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -99,7 +99,7 @@ function routineOp(op: "pauseRoutine" | "resumeRoutine" | "removeRoutine", actio
 
 export const actions: Record<string, BotAction> = {
 	wake: {
-		summary: "Queue a wake: omp bot wake <bot> <prompt...> [--at <epoch ms> | --in 10m] [--request-id id]",
+		summary: "Queue a wake: omp automation wake <bot> <prompt...> [--at <epoch ms> | --in 10m] [--request-id id]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -122,7 +122,7 @@ export const actions: Record<string, BotAction> = {
 		},
 	},
 	wakes: {
-		summary: "List wakes: omp bot wakes [bot] [--all]",
+		summary: "List wakes: omp automation wakes [bot] [--all]",
 		async run(args, flags) {
 			let botId: string | undefined;
 			if (args[0]) {
@@ -150,13 +150,14 @@ export const actions: Record<string, BotAction> = {
 	},
 	"routine-add": {
 		summary:
-			"Add a routine (needs approval): omp bot routine-add <bot> <name> --prompt <text> (--every 15m | --cron '<expr>' | --file p | --git repo [--branch b] | --webhook n | --message [from]) [--catch-up run_once|skip|run_all] [--catch-up-max n] [--effects a,b] [--budget n] [--goal] [--approval <inbox id>]",
+			"Add a routine (needs approval): omp automation routine-add <bot> <name> --prompt <text> (--every 15m | --cron '<expr>' | --file p | --git repo [--branch b] | --webhook n | --message [from]) [--catch-up run_once|skip|run_all] [--catch-up-max n] [--effects a,b] [--budget n] [--goal] [--approval <inbox id>]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
 			const name = args[1];
 			const prompt = str(flags, "prompt");
-			if (!name || !prompt) return fail("Usage: omp bot routine-add <bot> <name> --prompt <text> --every 15m", 2);
+			if (!name || !prompt)
+				return fail("Usage: omp automation routine-add <bot> <name> --prompt <text> --every 15m", 2);
 			const schedule = scheduleFromFlags(flags);
 			if (typeof schedule === "string") return fail(schedule, 2);
 			const catchUp = str(flags, "catch-up") ?? "run_once";
@@ -201,7 +202,7 @@ export const actions: Record<string, BotAction> = {
 		},
 	},
 	"routine-list": {
-		summary: "List routines: omp bot routine-list [bot]",
+		summary: "List routines: omp automation routine-list [bot]",
 		async run(args, flags) {
 			let botId: string | undefined;
 			if (args[0]) {

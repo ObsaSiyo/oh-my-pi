@@ -1,16 +1,15 @@
 /**
  * Durable agent ("bot") records under `<config root>/bots/<botId>/`: atomic JSON writes behind
- * OS file locks, optimistic revisions, and the per-bot redacted, rotating journal.
+ * OS file locks and optimistic revisions. Bot events go to the automation observation journal.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getConfigRootDir, isEnoent, withFileLock } from "@oh-my-pi/pi-utils";
-import { redactPayload } from "../automation/redact";
+import { appendObservationEvent, automationJournalDir, readObservationEvents } from "../automation/observation";
 import type { BotEvent, BotEventType, BotId, BotRecord } from "./types";
 
 export const BOT_NAME_RE = /^[a-z0-9-]{1,40}$/;
 export const MAX_ROLE_BYTES = 8 * 1024;
-export const JOURNAL_MAX_BYTES = 4 * 1024 * 1024;
 
 export class RevisionConflict extends Error {
 	constructor(
@@ -34,7 +33,11 @@ let rootOverride: string | undefined;
 
 /** Directory holding every bot (`<config root>/bots`). */
 export function botsRoot(): string {
-	return rootOverride ?? path.join(getConfigRootDir(), "bots");
+	return rootOverride ?? defaultBotsRoot();
+}
+
+function defaultBotsRoot(): string {
+	return path.join(getConfigRootDir(), "bots");
 }
 
 /** Point every default-root store and journal call at `dir` (tests); `undefined` restores the default. */
@@ -50,7 +53,6 @@ export interface BotPaths {
 	wakes: string;
 	routines: string;
 	inbox: string;
-	journal: string;
 }
 
 export function botPaths(id: BotId, root: string = botsRoot()): BotPaths {
@@ -64,7 +66,6 @@ export function botPaths(id: BotId, root: string = botsRoot()): BotPaths {
 		wakes: path.join(dir, "wakes.jsonl"),
 		routines: path.join(dir, "routines"),
 		inbox: path.join(dir, "inbox"),
-		journal: path.join(dir, "journal.jsonl"),
 	};
 }
 
@@ -208,47 +209,42 @@ export function openBotStore(root: string = botsRoot(), now: () => number = Date
 export interface JournalOptions {
 	root?: string;
 	now?: () => number;
-	/** Rotation threshold; defaults to 4 MiB. */
+	/** Rotation threshold; defaults to the automation journal's. */
 	maxBytes?: number;
+	/** Session journal file to append to; defaults to the bot's own (`<botId>`). */
+	sessionId?: string;
 }
 
-/** Append a redacted event to the bot's journal, rotating to `journal.jsonl.1` past `maxBytes`. */
+/**
+ * Automation journal directory bot events land in: the shared one for the default bots root, a
+ * directory inside a non-default root (tests) so isolated roots never touch the user's journal.
+ */
+export function botJournalDir(root: string = botsRoot()): string {
+	return root === defaultBotsRoot() ? automationJournalDir() : path.join(root, "automation-journal");
+}
+
+/** Append a redacted bot event to the automation journal, tagged with `ids.botId`. */
 export async function appendBotEvent(
 	botId: BotId,
 	type: BotEventType,
 	data: Record<string, unknown>,
 	opts: JournalOptions = {},
 ): Promise<void> {
-	const p = botPaths(botId, opts.root ?? botsRoot());
-	const event: BotEvent = { ts: (opts.now ?? Date.now)(), botId, type, data: redactPayload(data) };
-	const line = `${JSON.stringify(event)}\n`;
-	const maxBytes = opts.maxBytes ?? JOURNAL_MAX_BYTES;
-	await ensurePrivateDir(p.dir);
-	await withFileLock(p.journal, async () => {
-		let size = 0;
-		try {
-			size = (await fs.stat(p.journal)).size;
-		} catch (err) {
-			if (!isEnoent(err)) throw err;
-		}
-		if (size > 0 && size + Buffer.byteLength(line) > maxBytes) await fs.rename(p.journal, `${p.journal}.1`);
-		await fs.appendFile(p.journal, line, { mode: 0o600 });
-	});
+	appendObservationEvent(
+		opts.sessionId ?? botId,
+		type,
+		data,
+		{ botId },
+		{ dir: botJournalDir(opts.root), now: opts.now, maxJournalBytes: opts.maxBytes },
+	);
 }
 
-/** Journal events oldest → newest, including the rotated generation; `limit` keeps the last N. */
+/** The bot's journal events (any session) oldest → newest; `limit` keeps the last N. */
 export async function readBotEvents(botId: BotId, opts: { root?: string; limit?: number } = {}): Promise<BotEvent[]> {
-	const p = botPaths(botId, opts.root ?? botsRoot());
-	const events: BotEvent[] = [];
-	for (const file of [`${p.journal}.1`, p.journal]) {
-		let text: string;
-		try {
-			text = await fs.readFile(file, "utf8");
-		} catch (err) {
-			if (isEnoent(err)) continue;
-			throw err;
-		}
-		for (const line of text.split("\n")) if (line) events.push(JSON.parse(line) as BotEvent);
-	}
-	return opts.limit === undefined ? events : events.slice(-opts.limit);
+	return readObservationEvents({ dir: botJournalDir(opts.root), botId, limit: opts.limit }).map(event => ({
+		ts: event.at,
+		botId,
+		type: event.type as BotEventType,
+		data: (event.data ?? {}) as Record<string, unknown>,
+	}));
 }

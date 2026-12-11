@@ -1,6 +1,6 @@
 /**
  * Opt-in macOS launchd agent for the durable-agent supervisor (D4): a keep-alive user agent that
- * runs `omp bot serve`. Written and loaded only by `omp bot install`; removed by `omp bot uninstall`.
+ * runs `omp automation serve`. Written and loaded only by `omp automation install`; removed by `omp automation uninstall`.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";

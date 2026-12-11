@@ -1,5 +1,5 @@
 /**
- * `omp bot` actions for the supervisor (D4), long-running goals (D7) and takeover (D9).
+ * `omp automation` actions for the supervisor (D4), long-running goals (D7) and takeover (D9).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -30,7 +30,7 @@ function print(flags: BotFlags, value: unknown, human: string): number {
 	return 0;
 }
 
-/** Foreground, daemon-less supervisor until SIGINT/SIGTERM (`omp bot serve`, the launchd entry). */
+/** Foreground, daemon-less supervisor until SIGINT/SIGTERM (`omp automation serve`, the launchd entry). */
 async function serveForeground(): Promise<number> {
 	const hosted = await hostSupervisor({ mode: "serve", host: { spawn: spawnManagedChild } });
 	process.stderr.write(`bot supervisor running (pid ${process.pid})\n`);
@@ -82,7 +82,9 @@ export const actions: Record<string, BotAction> = {
 		run: (_args, flags) =>
 			guarded(async () => {
 				if (process.platform !== "darwin")
-					return fail("`omp bot install` is macOS-only; run `omp bot serve` under your service manager instead.");
+					return fail(
+						"`omp automation install` is macOS-only; run `omp automation serve` under your service manager instead.",
+					);
 				const omp = ompCommand();
 				const env: Record<string, string> = {};
 				for (const key of ["PATH", "HOME", "PI_CODING_AGENT_DIR"]) {
@@ -90,7 +92,7 @@ export const actions: Record<string, BotAction> = {
 					if (value) env[key] = value;
 				}
 				const file = await installLaunchAgent({
-					program: [omp.application, ...omp.args, "bot", "serve"],
+					program: [omp.application, ...omp.args, "automation", "serve"],
 					logFile: path.join(botsRoot(), "supervisor.log"),
 					env,
 				});
@@ -111,7 +113,7 @@ export const actions: Record<string, BotAction> = {
 			guarded(async () => {
 				const [idOrName, ...words] = args;
 				const prompt = typeof flags.prompt === "string" ? flags.prompt : words.join(" ");
-				if (!idOrName || !prompt) return fail("usage: omp bot run-now <bot> <prompt>");
+				if (!idOrName || !prompt) return fail("usage: omp automation run-now <bot> <prompt>");
 				const bot = await openBotStore().get(idOrName);
 				if (!bot) return fail(`Unknown bot: ${idOrName}`);
 				const wake = openWakeQueue({ root: botsRoot() }).enqueueWake(bot.id, {
@@ -123,7 +125,7 @@ export const actions: Record<string, BotAction> = {
 				return print(
 					flags,
 					wake,
-					`queued wake ${wake.id} for ${bot.name}${live ? "" : " (no supervisor running: start `omp bot serve`)"}`,
+					`queued wake ${wake.id} for ${bot.name}${live ? "" : " (no supervisor running: start `omp automation serve`)"}`,
 				);
 			}),
 	},
@@ -132,7 +134,7 @@ export const actions: Record<string, BotAction> = {
 		run: (args, flags) =>
 			guarded(async () => {
 				const idOrName = args[0];
-				if (!idOrName) return fail("usage: omp bot takeover <bot>");
+				if (!idOrName) return fail("usage: omp automation takeover <bot>");
 				const taken = await requestTakeover(idOrName);
 				if (flags.attach === false || flags["no-attach"]) {
 					const resume = taken.sessionFile
@@ -141,7 +143,7 @@ export const actions: Record<string, BotAction> = {
 					return print(
 						flags,
 						taken,
-						`taken over; resume with: ${resume}\nhand back with: omp bot handback ${idOrName}`,
+						`taken over; resume with: ${resume}\nhand back with: omp automation handback ${idOrName}`,
 					);
 				}
 				const omp = ompCommand();
@@ -160,7 +162,7 @@ export const actions: Record<string, BotAction> = {
 		run: (args, flags) =>
 			guarded(async () => {
 				const idOrName = args[0];
-				if (!idOrName) return fail("usage: omp bot handback <bot>");
+				if (!idOrName) return fail("usage: omp automation handback <bot>");
 				const bot = await handback(idOrName);
 				return print(flags, bot, `${bot.name} handed back`);
 			}),
