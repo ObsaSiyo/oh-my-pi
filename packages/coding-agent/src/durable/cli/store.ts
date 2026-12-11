@@ -1,10 +1,11 @@
 /**
  * `omp automation` record actions: bot-create, bot-set, bot-show, bot-rm, bot-rename, memory, artifacts.
  */
+import { closeEnvelope } from "../../budget/decisions";
 import { createBotEnvelope, DEFAULT_BOT_CAP_USD } from "../cap";
 import { listArtifacts, readArtifact } from "../artifacts";
 import { deleteMemory, editMemory, listMemory, type MemoryKind, memoryContext, writeMemory } from "../memory";
-import { type BotPatch, botBudgetsDir, openBotStore } from "../store";
+import { appendBotEvent, type BotPatch, botBudgetsDir, openBotStore } from "../store";
 import { type BotAction, type BotAutonomy, type BotFlags, type BotPolicy, type BotRecord, botAutonomy } from "../types";
 import { gitWorktreeAdapter } from "../workspace";
 
@@ -116,6 +117,7 @@ export const actions: Record<string, BotAction> = {
 			if (budget !== undefined && bot.workflowId) {
 				try {
 					await createBotEnvelope(bot, bot.workflowId, budget, botBudgetsDir());
+					bot = await store.update(bot.id, { ownedEnvelope: bot.workflowId }, bot.revision);
 				} catch (err) {
 					if (bot.repo) await gitWorktreeAdapter.remove({ cwd: bot.cwd, repo: bot.repo });
 					await store.remove(bot.id);
@@ -197,8 +199,25 @@ export const actions: Record<string, BotAction> = {
 				);
 			}
 			if (bot.repo) await gitWorktreeAdapter.remove({ cwd: bot.cwd, repo: bot.repo });
+			// Only the envelope this bot's creation made: a shared --workflow envelope stays open.
+			let closed: string | undefined;
+			if (bot.ownedEnvelope && bot.ownedEnvelope === bot.workflowId) {
+				try {
+					await closeEnvelope(bot.ownedEnvelope, botBudgetsDir());
+					closed = bot.ownedEnvelope;
+					await appendBotEvent(bot.id, "envelope_closed", { workflowId: closed, reason: "bot removed" });
+				} catch (err) {
+					process.stderr.write(
+						`Could not close ${bot.ownedEnvelope}: ${err instanceof Error ? err.message : String(err)}\n`,
+					);
+				}
+			}
 			await openBotStore().remove(bot.id);
-			emit(flags, { removed: bot.id }, `Removed ${bot.name}`);
+			emit(
+				flags,
+				{ removed: bot.id, ...(closed ? { closedEnvelope: closed } : {}) },
+				`Removed ${bot.name}${closed ? ` and closed budget ${closed}` : ""}`,
+			);
 			return 0;
 		},
 	},

@@ -41,6 +41,8 @@ export interface BotRecord {
 	skills?: string[];
 	/** Spec files (paths) the bot works on, shown in the panel with their status and cards. */
 	specs?: string[];
+	/** The envelope bot-create (or the cap migration) created for this bot; `bot-rm` closes only this one. */
+	ownedEnvelope?: string;
 	/** Spending policy; absent: `frugal`. */
 	policy?: BotPolicy;
 	/** Absent on records that predate it: `full`. */
@@ -112,6 +114,7 @@ export type BotEventType =
 	| "wake_delivered"
 	| "wake_missed"
 	| "wake_cancelled"
+	| "envelope_closed"
 	| "wake_retimed"
 	| "run_start"
 	| "run_end"

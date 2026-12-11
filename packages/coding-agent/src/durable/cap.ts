@@ -51,7 +51,9 @@ export async function migrateBotEnvelopes(store: BotStore, budgetsDir: string): 
 		const existing = await readEnvelope(workflowId, budgetsDir);
 		if (existing.state !== "known" || existing.envelope.status === "closed")
 			await createBotEnvelope(bot, workflowId, DEFAULT_BOT_CAP_USD, budgetsDir);
-		await store.update(bot.id, { workflowId }, bot.revision);
+		// Ours only when we just made it; an envelope that already existed is not ours to close.
+		const made = existing.state !== "known" || existing.envelope.status === "closed";
+		await store.update(bot.id, { workflowId, ...(made ? { ownedEnvelope: workflowId } : {}) }, bot.revision);
 		migrated.push(bot.name);
 	}
 	return migrated;

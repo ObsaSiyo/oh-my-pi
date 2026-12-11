@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { $ } from "bun";
 import Automation, { mergeActionTables, parseBotArgv } from "../../src/commands/automation";
-import { openBotStore, setBotsRoot } from "../../src/durable/store";
+import { openBotStore, readBotEvents, setBotsRoot } from "../../src/durable/store";
 
 let tmp: string;
 let root: string;
@@ -147,6 +147,28 @@ describe("omp automation bot autonomy", () => {
 		expect((await omp("bot-set", "plain", "--policy", "standard")).code).toBe(0);
 		expect((await openBotStore().get("plain"))?.policy).toBe("standard");
 		expect((await omp("bot-set", "plain", "--policy", "wild")).code).toBe(2);
+	});
+
+	it("bot-rm closes the envelope its creation made, so the name can be created again, but never a shared one", async () => {
+		const status = (id: string) =>
+			JSON.parse(fs.readFileSync(path.join(root, "budgets", `${id}.json`), "utf8")).status;
+		expect((await omp("bot-create", "again", "--role", "r", "--cwd", tmp, "--budget", "5")).code).toBe(0);
+		const bot = await openBotStore().get("again");
+		const removed = await omp("bot-rm", "again", "--yes", "--json");
+		expect(JSON.parse(removed.out)).toMatchObject({ closedEnvelope: "bot-again" });
+		expect(status("bot-again")).toBe("closed");
+		expect((await readBotEvents(bot!.id, { root })).some(e => (e.type as string) === "envelope_closed")).toBe(true);
+		expect((await omp("bot-create", "again", "--role", "r", "--cwd", tmp, "--budget", "7")).code).toBe(0);
+		expect(JSON.parse(fs.readFileSync(path.join(root, "budgets", "bot-again.json"), "utf8"))).toMatchObject({
+			status: "active",
+			ceiling: 7,
+		});
+
+		// A shared envelope, created by another bot, survives its user's removal.
+		expect((await omp("bot-create", "owner", "--role", "r", "--cwd", tmp, "--budget", "5")).code).toBe(0);
+		expect((await omp("bot-create", "guest", "--role", "r", "--cwd", tmp, "--workflow", "bot-owner")).code).toBe(0);
+		expect((await omp("bot-rm", "guest", "--yes")).code).toBe(0);
+		expect(status("bot-owner")).toBe("active");
 	});
 
 	it("creates and links an approved budget envelope with --budget", async () => {
