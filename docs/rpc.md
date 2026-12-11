@@ -231,7 +231,7 @@ The TypeScript client exposes `setCacheWarming(mode): Promise<CacheWarmingMode>`
 
 - `{ id?, type: "set_automation", enabled: boolean }` → `data: { enabled }`
 
-Publishes (or withdraws) the local `omp automation` endpoint for this session, as `/automation on|off` does in the TUI; `automation.localEndpoint` turns it on at startup. Requests that need confirmation (`loop_start`, `schedule_add`, `queue_prompt`, `goal_set`, `goal_resume`) first go to `automation_request` extension handlers: the first `deny` refuses, an `allow` skips the prompt. Otherwise the client receives an `extension_ui_request` `confirm` (titled `Automation: …`, 120 s before it counts as a timeout) and must answer it. Every decision, and every extension dialog while the endpoint is on, is listed in automation `approvals`. Automation loops may carry `--while`/`--until` conditions; `goal_set` on an active goal replaces it after confirmation, as in the TUI.
+Publishes (or withdraws) the local `omp automation` endpoint for this session, as `/bot on|off` does in the TUI; `automation.localEndpoint` turns it on at startup. Requests that need confirmation (`loop_start`, `schedule_add`, `queue_prompt`, `goal_set`, `goal_resume`) first go to `automation_request` extension handlers: the first `deny` refuses, an `allow` skips the prompt. Otherwise the client receives an `extension_ui_request` `confirm` (titled `Automation: …`, 120 s before it counts as a timeout) and must answer it. Every decision, and every extension dialog while the endpoint is on, is listed in automation `approvals`. Automation loops may carry `--while`/`--until` conditions; `goal_set` on an active goal replaces it after confirmation, as in the TUI.
 
 ### Bash
 

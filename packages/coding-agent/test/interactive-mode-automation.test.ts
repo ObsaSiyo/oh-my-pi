@@ -46,7 +46,7 @@ describe("InteractiveMode automation endpoint", () => {
 		harness.mode.setAutomationEndpointEnabled(false);
 
 		expect(signal?.aborted).toBe(true);
-		// The person answering yes after `/automation off` must not start the loop.
+		// The person answering yes after `/bot off` must not start the loop.
 		answer.resolve(true);
 		expect(await started).toMatchObject({ ok: false, error: "stale_session" });
 		expect(harness.mode.loopModeEnabled).toBe(false);

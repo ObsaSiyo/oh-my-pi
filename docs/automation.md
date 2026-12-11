@@ -6,7 +6,7 @@ For agents that keep working without an open session, see [Bots (unattended auto
 
 ## Enable it
 
-The endpoint is off by default. Inside a session, `/automation on` publishes it for that session, `/automation off` withdraws it, and `/automation` shows whether it is on and the session id. To have every new session publish it, run `omp config set automation.localEndpoint true`.
+The endpoint is off by default. Inside a session, `/bot on` publishes it for that session, `/bot off` withdraws it, and `/bot` shows whether it is on and the session id. To have every new session publish it, run `omp config set automation.localEndpoint true`.
 
 ## Discovery and access
 
@@ -147,7 +147,7 @@ Requests that cannot be routed to a host, or that hit an ambiguous one, fail in 
 
 ## Limits
 
-- Interactive sessions publish an endpoint with `/automation on`; RPC hosts with the `set_automation` command (both honour `automation.localEndpoint`). In RPC, confirmations go to the client as `confirm` UI requests; loops with `--while`/`--until` and goal replacement behave as in the TUI. Print-mode runs do not publish one.
+- Interactive sessions publish an endpoint with `/bot on`; RPC hosts with the `set_automation` command (both honour `automation.localEndpoint`). In RPC, confirmations go to the client as `confirm` UI requests; loops with `--while`/`--until` and goal replacement behave as in the TUI. Print-mode runs do not publish one.
 - RPC clients can also drive their own session through equivalent commands:
   - queue with `follow_up`;
   - goals with `goal`;

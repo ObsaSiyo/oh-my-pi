@@ -8215,7 +8215,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		};
 	}
 
-	/** The running automation endpoint; set while `/automation` or the setting has it on. */
+	/** The running automation endpoint; set while `/bot` or the setting has it on. */
 	#automationHost: AutomationHost | undefined;
 	/** The session's cost-gate refusal when the current run started; a newer one refused this run. */
 	#costCapRefusalAtRunStart: CostCapRefusal | undefined;
@@ -8406,7 +8406,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		return { enabled: this.#automationHost !== undefined, endpoint: this.#automationEndpointPath };
 	}
 
-	/** Publish or withdraw the automation endpoint for this process; `/automation on|off` and startup. */
+	/** Publish or withdraw the automation endpoint for this process; `/bot on|off` and startup. */
 	setAutomationEndpointEnabled(enabled: boolean, announce = false): void {
 		if (enabled === (this.#automationHost !== undefined)) return;
 		if (enabled) {
