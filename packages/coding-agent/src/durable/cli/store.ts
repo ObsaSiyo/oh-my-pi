@@ -145,6 +145,12 @@ export const actions: Record<string, BotAction> = {
 			if (sess !== undefined && sess !== "fresh" && sess !== "reuse")
 				return fail(`Invalid --session: ${sess} (use fresh or reuse)`, 2);
 			if (sess !== undefined) patch.session = sess;
+			const cont = str(flags, "max-continue");
+			if (cont !== undefined) {
+				const n = Number(cont);
+				if (!Number.isInteger(n) || n < 0) return fail(`Invalid --max-continue: ${cont} (use a whole number)`, 2);
+				patch.maxContinue = n;
+			}
 			if (str(flags, "skills") !== undefined) patch.skills = list(str(flags, "skills")) ?? [];
 			if (str(flags, "spec") !== undefined) patch.specs = list(str(flags, "spec")) ?? [];
 			for (const key of ["role", "model", "thinking", "workflow"] as const) {
@@ -155,7 +161,7 @@ export const actions: Record<string, BotAction> = {
 			}
 			if (Object.keys(patch).length === 0)
 				return fail(
-					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--thinking level] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard] [--session fresh|reuse]",
+					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--thinking level] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard] [--session fresh|reuse] [--max-continue n]",
 					2,
 				);
 			try {

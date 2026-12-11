@@ -359,6 +359,91 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
+	describe("runs finish their work (D26)", () => {
+		const phases = (...tasks: Array<Record<string, string>>) => JSON.stringify([{ name: "p", tasks }]);
+		const open = { content: "write tests", status: "in_progress" };
+		const done = { content: "ship", status: "completed" };
+
+		/** A gated run; each `release` ends one agent turn and resolves with the supervisor's decision. */
+		async function gated(todos: string, patch: Partial<BotRecord> = {}) {
+			const h = harness("gated", { env: { FAKE_TODOS: todos } });
+			h.bots.set("b1", bot("b1", patch));
+			wake(h, "b1", "req-d26");
+			let next = Promise.withResolvers<string>();
+			h.deps.onContinuation = (_botId, decision) => {
+				next.resolve(decision);
+				next = Promise.withResolvers();
+			};
+			const sup = new Supervisor(h.deps);
+			const [run] = await sup.tick();
+			const proc = [...h.procs.values()][0]!;
+			const release = () => {
+				const decided = next.promise;
+				proc.proc.stdin.write(`${JSON.stringify({ type: "test_release" })}\n`);
+				proc.proc.stdin.flush();
+				return decided;
+			};
+			const steered = () => received(h).filter(m => m.type === "steered");
+			const stop = async () => {
+				killAll(h);
+				await sup.stop("test");
+			};
+			return { h, run: run!, release, steered, stop };
+		}
+
+		it("steers the same session once with the open items, then ends when they are done", async () => {
+			const g = await gated(phases(open, done));
+			expect(await g.release()).toBe("continue");
+			expect(g.steered()).toEqual([
+				{
+					type: "steered",
+					requestId: "req-d26:continue-1",
+					prompt:
+						"Your todo list still has open items: write tests. Continue until all are done, or mark one blocked with the exact reason.",
+				},
+			]);
+			expect(g.h.events.some(e => e.type === "run_end")).toBe(false);
+			await g.stop();
+		});
+
+		it("honours the continuation limit, then ends the run incomplete with the open items", async () => {
+			const g = await gated(phases(open), { maxContinue: 2 });
+			expect(await g.release()).toBe("continue");
+			expect(await g.release()).toBe("continue");
+			const ended = g.release();
+			expect(await g.run.done).toMatchObject({ status: "incomplete" });
+			expect(await ended).toBe("end");
+			expect(g.steered()).toHaveLength(2);
+			expect(g.h.events.find(e => e.type === "run_end")?.data).toMatchObject({
+				status: "incomplete",
+				open: ["write tests"],
+			});
+			expect(g.h.queue.list("b1")[0]?.status).toBe("delivered");
+			await g.stop();
+		});
+
+		it("does not continue when everything is done or blocked with a reason", async () => {
+			const g = await gated(
+				phases(done, { content: "deploy", status: "blocked", reason: "no credentials" }, { content: "x", status: "abandoned" }),
+			);
+			const ended = g.release();
+			expect(await g.run.done).toMatchObject({ status: "completed" });
+			expect(await ended).toBe("end");
+			expect(g.steered()).toEqual([]);
+			await g.stop();
+		});
+
+		it("does not continue a run paused by the budget gate or a takeover", async () => {
+			const g = await gated(phases(open));
+			g.h.bots.set("b1", { ...g.h.bots.get("b1")!, state: "paused", pausedReason: "budget: exhausted" });
+			const ended = g.release();
+			expect(await g.run.done).toMatchObject({ status: "completed" });
+			expect(await ended).toBe("end");
+			expect(g.steered()).toEqual([]);
+			await g.stop();
+		});
+	});
+
 	describe("todo freshness", () => {
 		const commit = (id: string) => [
 			{

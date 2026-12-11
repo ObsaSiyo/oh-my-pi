@@ -66,6 +66,8 @@ import { blockingSubagents, type RunUsage, readSubagentRows, sessionTreeUsage, u
 import { openWakeQueue } from "./wakes";
 
 export const DEFAULT_CONCURRENCY = 2;
+/** Steers per run while todos stay open (D26). */
+export const DEFAULT_MAX_CONTINUE = 3;
 export const DEFAULT_IDLE_MS = 5 * 60_000;
 /** Longest sleep between ticks, so wakes enqueued by other processes are picked up. */
 export const DEFAULT_POLL_MS = 30_000;
@@ -179,14 +181,18 @@ export interface SupervisorDeps {
 	headSha?(cwd: string): Promise<string | undefined>;
 	/** A batch of the run's journal was checked for stale todos (`steered`: the signal steered for). Tests. */
 	onTodoBatch?(botId: BotId, steered: CompletionSignal | undefined): void;
+	/** `agent_end` of a run was decided: steered again (`continue`) or let end (D26). Tests. */
+	onContinuation?(botId: BotId, decision: "continue" | "end"): void;
 	/** The set of child pids changed (daemon board). */
 	onChange?(): void;
 }
 
 export interface RunOutcome {
 	/** `retry`: the endpoint refused without effect; the wake is pending again for a later tick. */
-	status: "completed" | "interrupted" | "failed" | "retry";
+	status: "completed" | "interrupted" | "failed" | "retry" | "incomplete";
 	error?: string;
+	/** Todo items still open when the run ended `incomplete`. */
+	open?: string[];
 }
 
 export interface RunHandle {
@@ -208,6 +214,12 @@ interface Run {
 	usage?: { run: RunUsage; session: RunUsage; inclSubagents: boolean };
 	/** The run's final assistant text, one bounded line. */
 	summary?: string;
+	/** Steers sent because todos were still open at `agent_end`. */
+	continuations: number;
+	/** An `agent_end` is being judged. */
+	judging?: boolean;
+	/** Open todo items the run ended with, past the continuation limit. */
+	open?: string[];
 }
 
 interface Session {
@@ -472,6 +484,69 @@ export class Supervisor {
 		}
 	}
 
+	/** D26: at `agent_end`, steer the session while todos are open, up to the bot's limit; else end the run. */
+	async #judgeEnd(session: Session, run: Run): Promise<void> {
+		let decision: "continue" | "end" = "end";
+		try {
+			const open = await this.#openTodos(session, run);
+			if (open.length > 0) {
+				const limit = (await this.#deps.bots.get(session.botId))?.maxContinue ?? DEFAULT_MAX_CONTINUE;
+				if (run.continuations < limit) {
+					run.continuations++;
+					if (await this.#steerContinue(session, run, open)) decision = "continue";
+				} else run.open = open;
+			}
+		} catch {
+			// Unreadable todos or a gone child: the run ends as it would have.
+		}
+		run.judging = false;
+		if (decision === "continue" || run.open)
+			await this.#deps.journal(session.botId, "continue", { wakeId: run.wakeId, decision, n: run.continuations });
+		this.#deps.onContinuation?.(session.botId, decision);
+		if (decision === "continue" || run.ended || session.run !== run) return;
+		run.ended = true;
+		// Usage first, then state (whose reply settles the run).
+		void this.#endUsage(session, run);
+	}
+
+	/** Open todo items of a run that may still continue; none after a budget stop, stop request or takeover. */
+	async #openTodos(session: Session, run: Run): Promise<string[]> {
+		if (session.closed || session.run !== run || !session.sessionId) return [];
+		const bot = await this.#deps.bots.get(session.botId);
+		if (!bot || bot.state === "paused") return [];
+		const result = await this.#deps.automation(session.child.pid, { op: "todos" });
+		if (!result.ok || !isRecord(result.value) || !Array.isArray(result.value.phases)) return [];
+		const open: string[] = [];
+		for (const phase of result.value.phases) {
+			if (!isRecord(phase) || !Array.isArray(phase.tasks)) continue;
+			for (const task of phase.tasks) {
+				if (!isRecord(task)) continue;
+				const status = String(task.status ?? "pending");
+				if (status === "completed" || status === "abandoned") continue;
+				if (status === "blocked" && typeof task.reason === "string" && task.reason.trim()) continue;
+				open.push(String(task.content ?? "").replace(/\s+/g, " ").trim());
+			}
+		}
+		return open;
+	}
+
+	async #steerContinue(session: Session, run: Run, open: string[]): Promise<boolean> {
+		const requestId = `${run.requestId}:continue-${run.continuations}`;
+		session.steering++;
+		try {
+			const result = await this.#deps.automation(session.child.pid, {
+				op: "queue_prompt",
+				sessionId: session.sessionId,
+				prompt: `Your todo list still has open items: ${open.join("; ")}. Continue until all are done, or mark one blocked with the exact reason.`,
+				mode: "steer",
+				requestId,
+			});
+			return result.ok;
+		} finally {
+			session.steering--;
+		}
+	}
+
 	async #steerTodos(session: Session, run: Run, signal: CompletionSignal, n: number): Promise<void> {
 		if (!session.sessionId) return;
 		const requestId = `${run.requestId}:todo-steer-${n}`;
@@ -603,17 +678,23 @@ export class Supervisor {
 				session.stateRequest = undefined;
 				const data = frame.data;
 				const sessionFile = isRecord(data) && typeof data.sessionFile === "string" ? data.sessionFile : undefined;
-				if (run?.ended) await this.#finish(session, run, { status: "completed" }, sessionFile);
+				if (run?.ended)
+					await this.#finish(
+						session,
+						run,
+						run.open ? { status: "incomplete", open: run.open } : { status: "completed" },
+						sessionFile,
+					);
 			}
 			return;
 		}
 		if (frame.type === "agent_end" && frame.willContinue !== true) {
-			if (!run || run.ended) return;
-			run.ended = true;
+			if (!run || run.ended || run.judging) return;
 			const summary = lastAssistantText(frame.messages);
 			if (summary) run.summary = summary;
-			// Usage first, then state (whose reply settles the run).
-			void this.#endUsage(session, run);
+			// Off the frame loop: the steer's own confirmation arrives as a frame.
+			run.judging = true;
+			void this.#judgeEnd(session, run);
 			return;
 		}
 		if (frame.type === "extension_ui_request" && typeof frame.id === "string") {
@@ -689,7 +770,7 @@ export class Supervisor {
 	): Promise<void> {
 		if (session.run !== run) return;
 		session.run = undefined;
-		if (outcome.status === "completed") this.#deps.wakes.markDelivered(run.wakeId);
+		if (outcome.status === "completed" || outcome.status === "incomplete") this.#deps.wakes.markDelivered(run.wakeId);
 		else if (outcome.status === "retry") this.#deps.wakes.markFailed(run.wakeId, outcome.error, false, retryAt);
 		else this.#deps.wakes.markFailed(run.wakeId, outcome.error, true);
 		const cwd = (await this.#deps.bots.get(session.botId))?.cwd;
@@ -699,6 +780,7 @@ export class Supervisor {
 			requestId: run.requestId,
 			status: outcome.status,
 			...(outcome.error ? { error: outcome.error } : {}),
+			...(outcome.open ? { open: outcome.open } : {}),
 			...(retryAt !== undefined ? { retryAt } : {}),
 			...(run.usage
 				? {
@@ -930,7 +1012,7 @@ function isRevisionConflict(error: unknown): boolean {
 }
 
 function newRun(wakeId: string, requestId: string): Run {
-	return { wakeId, requestId, ended: false, result: Promise.withResolvers<RunOutcome>() };
+	return { wakeId, requestId, ended: false, continuations: 0, result: Promise.withResolvers<RunOutcome>() };
 }
 
 function send(session: Session, message: Record<string, unknown>): void {

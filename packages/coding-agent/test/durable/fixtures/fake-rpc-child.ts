@@ -16,6 +16,7 @@
  * base plus one step per prompt run; zeros when unset. The endpoint's `status` carries them as
  * `observation.stats`; its `subagents` op lists FAKE_RPC_SUBAGENTS rows whose `fromRun` (default 0)
  * is at most the number of prompts run.
+ * The endpoint's `todos` op answers FAKE_TODOS (a JSON `phases` array; none when unset).
  * `test_events {events}` appends journal events the endpoint's `events` op long-polls (unbounded wait;
  * a dead child fails the poll). `queue_prompt` with `mode: "steer"` asks the client to confirm
  * (`ui-steer-<n>`), then logs `{"type":"steered", requestId, prompt}` instead of starting a run.
@@ -147,6 +148,7 @@ async function endpoint(req: Record<string, unknown>): Promise<unknown> {
 		return { ok: true, value: { subagents: rows.filter(row => (row.fromRun ?? 0) <= runs), truncated: false } };
 	}
 	if (req.op === "events") return events(req);
+	if (req.op === "todos") return { ok: true, value: { phases: JSON.parse(process.env.FAKE_TODOS ?? "[]") } };
 	if (req.op !== "queue_prompt") return { ok: false, error: "invalid_operation", message: String(req.op) };
 	const id = typeof req.requestId === "string" ? req.requestId : undefined;
 	const prior = id ? answered.get(id) : undefined;

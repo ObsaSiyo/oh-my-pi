@@ -47,6 +47,8 @@ export interface BotRecord {
 	policy?: BotPolicy;
 	/** `fresh` (default): a new task starts a new session; `reuse` resumes `sessionFile`. */
 	session?: "fresh" | "reuse";
+	/** Continuations per run while todos stay open (D26); absent: 3. */
+	maxContinue?: number;
 	/** Final text of the previous run (bounded), carried into the next fresh session. */
 	lastSummary?: string;
 	/** Absent on records that predate it: `full`. */
@@ -134,6 +136,7 @@ export type BotEventType =
 	| "budget_pause"
 	| "budget_stop"
 	| "todo_steer"
+	| "continue"
 	| "run_baseline"
 	| "supervisor_start"
 	| "interrupted";
