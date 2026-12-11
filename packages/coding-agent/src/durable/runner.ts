@@ -90,7 +90,7 @@ const QUEUE_PROMPT_CONFIRM_TITLE = "Automation: send prompt?";
 const TODO_WATCH_WAIT_MS = 25_000;
 const TODO_WATCH_PAGE = 200;
 /** How long a fresh child gets to publish its automation endpoint, and the poll step. */
-export const ENDPOINT_WAIT_MS = 15_000;
+export const ENDPOINT_WAIT_MS = 60_000;
 const ENDPOINT_POLL_MS = 250;
 /** Endpoint refusals that guarantee the prompt was not taken, so a later retry acts at most once. */
 /** Routine-driven wakes keep the bot's own small session; every other source starts a new one. */
