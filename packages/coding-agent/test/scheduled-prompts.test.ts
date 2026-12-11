@@ -188,6 +188,89 @@ describe("PromptScheduler", () => {
 		await advance(2 * MIN);
 		expect(delivered).toEqual(["keep me"]);
 	});
+
+	it("refuses to cancel a prompt the session is already taking", async () => {
+		const delivery = Promise.withResolvers<ScheduledPromptDelivery>();
+		let started = false;
+		const scheduler = new PromptScheduler({
+			entries: () => [],
+			persist: () => {},
+			deliver: () => {
+				started = true;
+				return delivery.promise;
+			},
+			clock: { now: () => MIN, setTimer: fire => (queueMicrotask(fire), () => {}) },
+		});
+		const sent = scheduler.add("in flight", 0);
+		scheduler.start();
+		await eventLoop.yield();
+		expect(started).toBe(true);
+		expect(scheduler.cancel(sent.id)).toBe(false);
+		delivery.resolve("done");
+		await eventLoop.yield();
+		expect(scheduler.cancel(sent.id)).toBe(false);
+	});
+
+	it("clears only prompts the session is not already taking", async () => {
+		const delivery = Promise.withResolvers<ScheduledPromptDelivery>();
+		let started = false;
+		const scheduler = new PromptScheduler({
+			entries: () => [],
+			persist: () => {},
+			deliver: () => {
+				started = true;
+				return delivery.promise;
+			},
+			clock: { now: () => MIN, setTimer: fire => (queueMicrotask(fire), () => {}) },
+		});
+		scheduler.add("in flight", 0);
+		scheduler.add("later", HOUR);
+		scheduler.start();
+		await eventLoop.yield();
+		expect(started).toBe(true);
+		expect(scheduler.cancelAll()).toBe(1);
+		delivery.resolve("done");
+	});
+
+	it.each([
+		{ how: "cleared", drop: (scheduler: PromptScheduler) => scheduler.cancelAll() },
+		{ how: "cancelled", drop: (scheduler: PromptScheduler) => scheduler.cancel(1) },
+	])("drops a prompt $how mid-send when the session turns out busy", async ({ drop }) => {
+		let delivery = Promise.withResolvers<ScheduledPromptDelivery>();
+		let offers = 0;
+		const fire: (() => void)[] = [];
+		let now = MIN;
+		const snapshots: ScheduledPromptsEntryData[] = [];
+		const scheduler = new PromptScheduler({
+			entries: () => [],
+			persist: data => {
+				snapshots.push(data);
+			},
+			deliver: () => {
+				offers++;
+				return delivery.promise;
+			},
+			clock: { now: () => now, setTimer: f => (fire.push(f), () => {}) },
+		});
+		const events: string[] = [];
+		scheduler.onEvent(event => events.push(event.kind === "dropped" ? `dropped:${event.reason}` : event.kind));
+		scheduler.add("in flight", 0);
+		scheduler.start();
+		fire.shift()?.();
+		await eventLoop.yield();
+		expect(offers).toBe(1);
+		drop(scheduler);
+		delivery.resolve("busy");
+		await eventLoop.yield();
+		expect(scheduler.prompts).toEqual([]);
+		expect(snapshots.at(-1)?.prompts).toEqual([]);
+		expect(events).toContain("dropped:cancelled");
+		delivery = Promise.withResolvers<ScheduledPromptDelivery>();
+		now += BUSY_RETRY_MS;
+		for (const f of fire.splice(0)) f();
+		await eventLoop.yield();
+		expect(offers).toBe(1);
+	});
 });
 
 describe("AgentSession scheduled prompts", () => {

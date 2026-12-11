@@ -290,4 +290,90 @@ describe("local automation endpoint", () => {
 		expect(listAutomationHosts({ dir })).toEqual([]);
 		expect(fs.readdirSync(dir)).toEqual([]);
 	});
+	it("refuses a reused requestId carrying a different request instead of replaying the first answer", async () => {
+		const { dir, host, publication } = await publish();
+		try {
+			const first = await requestAutomation(
+				{ op: "queue_prompt", sessionId: "session-a", prompt: "one", requestId: "k" },
+				{ dir },
+			);
+			expect(first).toEqual({ ok: true, value: { admission: "queued", afterSequence: 0 } });
+			const retry = await requestAutomation(
+				{ op: "queue_prompt", sessionId: "session-a", prompt: "one", requestId: "k" },
+				{ dir },
+			);
+			expect(retry).toEqual(first);
+			const reused = await requestAutomation(
+				{ op: "goal_set", sessionId: "session-a", objective: "ship", requestId: "k" },
+				{ dir },
+			);
+			expect(reused).toMatchObject({ ok: false, error: "invalid_argument" });
+			expect([host.queued, host.goals]).toEqual([["one"], []]);
+		} finally {
+			await publication.close();
+		}
+	});
+	it("refuses an oversized request with a definite error instead of an unknown outcome", async () => {
+		const { dir, host, publication } = await publish();
+		try {
+			const result = await requestAutomation(
+				{ op: "queue_prompt", sessionId: "session-a", prompt: "x".repeat(70 * 1024) },
+				{ dir },
+			);
+			expect(result).toMatchObject({ ok: false, error: "invalid_argument" });
+			expect(host.queued).toEqual([]);
+		} finally {
+			await publication.close();
+		}
+	});
+	it("releases a requestId whose request was refused without acting, so the retry acts", async () => {
+		const host = fakeHost();
+		const queuePrompt = host.controller.queuePrompt;
+		let busy = true;
+		host.controller.queuePrompt = async prompt =>
+			busy ? { ok: false, error: "busy", message: "waiting" } : queuePrompt(prompt);
+		const { dir, publication } = await publish(host);
+		try {
+			const request = { op: "queue_prompt", sessionId: "session-a", prompt: "one", requestId: "k" } as const;
+			expect(await requestAutomation(request, { dir })).toMatchObject({ ok: false, error: "busy" });
+			busy = false;
+			const acted = await requestAutomation(request, { dir });
+			expect(acted).toEqual({ ok: true, value: { admission: "queued", afterSequence: 0 } });
+			expect(await requestAutomation(request, { dir })).toEqual(acted);
+			expect(host.queued).toEqual(["one"]);
+		} finally {
+			await publication.close();
+		}
+	});
+	it("replays a repeated requestId without opening a second confirmation, even while the first is pending", async () => {
+		const host = fakeHost();
+		const queuePrompt = host.controller.queuePrompt;
+		const answer = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		let confirmations = 0;
+		host.controller.queuePrompt = async prompt => {
+			confirmations++;
+			entered.resolve();
+			await answer.promise;
+			return queuePrompt(prompt);
+		};
+		const { dir, publication } = await publish(host);
+		try {
+			const request = { op: "queue_prompt", sessionId: "session-a", prompt: "one", requestId: "k" } as const;
+			const first = requestAutomation(request, { dir });
+			// The first request is inside its confirmation before the retry is sent.
+			await entered.promise;
+			const retry = requestAutomation(request, { dir });
+			answer.resolve();
+			const expected = { ok: true as const, value: { admission: "queued", afterSequence: 0 } };
+			expect([await first, await retry, await requestAutomation(request, { dir })]).toEqual([
+				expected,
+				expected,
+				expected,
+			]);
+			expect([confirmations, host.queued]).toEqual([1, ["one"]]);
+		} finally {
+			await publication.close();
+		}
+	});
 });

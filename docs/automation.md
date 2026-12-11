@@ -111,7 +111,7 @@ These need `--session` and do not ask for confirmation, because they only stop w
 
 ### Safe retries
 
-Pass `--request-id <key>` with any change. If the same key arrives again within 10 minutes, the host replays the first answer instead of acting again, so retrying after a timeout never queues a prompt twice.
+Pass `--request-id <key>` with any change. If the same key arrives again within 10 minutes, the host replays the first answer instead of acting again, so retrying after a timeout never queues a prompt twice. A refusal that acted on nothing (such as `busy`, `denied` or `stale_session`) is not remembered, so retrying with the same key tries again. Reusing a key for a different request fails with `invalid_argument`.
 
 ## Confirmation at the host
 

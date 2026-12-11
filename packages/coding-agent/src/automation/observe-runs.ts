@@ -79,6 +79,8 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 	let activeTool: ActiveTool | undefined;
 	let lastAssistant: string | undefined;
 	let runSessionId: string | undefined;
+	// Session each open tool call started in; an end arriving after a switch was already closed as interrupted.
+	const toolSessions = new Map<string, string>();
 
 	const clearRun = (): void => {
 		runId = undefined;
@@ -94,7 +96,8 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 	};
 
 	const onEvent = (event: AgentSessionEvent): void => {
-		if (event.type === "agent_start") dropStale();
+		// A run the journal already closed as interrupted must not be closed again by its late end.
+		if (event.type === "agent_start" || event.type === "agent_end") dropStale();
 		const ids = runId ? { runId } : undefined;
 		switch (event.type) {
 			case "agent_start": {
@@ -138,6 +141,7 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 			case "tool_execution_start": {
 				const args = text(event.args);
 				activeTool = { name: event.toolName, toolCallId: event.toolCallId, args, output: "" };
+				toolSessions.set(event.toolCallId, journal.sessionId);
 				journal.emit(
 					"tool_start",
 					{ name: event.toolName, args: bounded(args, MAX_ARGS) },
@@ -155,6 +159,9 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 			case "tool_execution_end": {
 				const output = contentText(event.result?.content ?? event.result);
 				if (activeTool?.toolCallId === event.toolCallId) activeTool = undefined;
+				const startedIn = toolSessions.get(event.toolCallId);
+				toolSessions.delete(event.toolCallId);
+				if (startedIn !== undefined && startedIn !== journal.sessionId) return;
 				journal.emit(
 					"tool_end",
 					{
@@ -204,7 +211,13 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 			case "retry_fallback_applied":
 				journal.emit(
 					"retry",
-					{ phase: "fallback", from: event.from, to: event.to, role: event.role, reason: event.reason },
+					{
+						phase: "fallback",
+						from: event.from,
+						to: event.to,
+						role: event.role,
+						reason: event.reason === undefined ? undefined : bounded(event.reason, MAX_MESSAGE),
+					},
 					ids,
 				);
 				return;

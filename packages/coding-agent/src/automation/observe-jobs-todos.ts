@@ -17,6 +17,10 @@ export const JOB_OUTPUT_TAIL_CHARS = 4_000;
 export const MAX_JOB_ROWS = 200;
 /** Characters kept of each todo content/details string. */
 export const TODO_TEXT_CHARS = 500;
+/** Todo notes kept per task. */
+const MAX_TODO_NOTES = 20;
+/** Characters kept of a job's label and intent. */
+export const JOB_LABEL_CHARS = 500;
 /** Todo tasks returned across all phases. */
 export const MAX_TODO_TASKS = 500;
 /** Characters kept of an IRC message body. */
@@ -53,8 +57,8 @@ export function jobRow(job: AsyncJob): JobRow {
 		id: job.id,
 		type: job.type,
 		status: job.status,
-		label: job.label,
-		...(job.intent ? { intent: job.intent } : {}),
+		label: bounded(job.label, JOB_LABEL_CHARS).text,
+		...(job.intent ? { intent: bounded(job.intent, JOB_LABEL_CHARS).text } : {}),
 		...(pid !== undefined ? { pid } : {}),
 		startedAt: job.startTime,
 		...(job.endTime !== undefined ? { endedAt: job.endTime } : {}),
@@ -90,19 +94,23 @@ function boundedTodos(phases: TodoPhase[]): { phases: TodoPhase[]; truncated: bo
 		const tasks = phase.tasks.slice(0, Math.max(0, budget));
 		budget -= tasks.length;
 		if (tasks.length < phase.tasks.length) truncated = true;
+		const name = bounded(phase.name, TODO_TEXT_CHARS);
+		if (name.truncated) truncated = true;
 		out.push({
-			name: bounded(phase.name, TODO_TEXT_CHARS).text,
+			name: name.text,
 			tasks: tasks.map(task => {
 				const content = bounded(task.content, TODO_TEXT_CHARS);
 				const details = task.details === undefined ? undefined : bounded(task.details, TODO_TEXT_CHARS);
 				if (content.truncated || details?.truncated) truncated = true;
+				const notes = task.notes?.slice(0, MAX_TODO_NOTES).map(note => bounded(note, TODO_TEXT_CHARS));
+				if (task.notes && (task.notes.length > MAX_TODO_NOTES || notes?.some(note => note.truncated))) {
+					truncated = true;
+				}
 				return {
 					content: content.text,
 					status: task.status,
 					...(details ? { details: details.text } : {}),
-					...(task.notes
-						? { notes: task.notes.slice(0, 20).map(note => bounded(note, TODO_TEXT_CHARS).text) }
-						: {}),
+					...(notes ? { notes: notes.map(note => note.text) } : {}),
 				};
 			}),
 		});
@@ -182,7 +190,13 @@ export function createJobsTodosObservation(ctx: ObservationContext): Observation
 					if (previous === undefined) {
 						ctx.journal.emit(
 							"job_start",
-							{ id: job.id, type: job.type, label: job.label, ownerId: job.ownerId, startedAt: job.startTime },
+							{
+								id: job.id,
+								type: job.type,
+								label: bounded(job.label, JOB_LABEL_CHARS).text,
+								ownerId: job.ownerId,
+								startedAt: job.startTime,
+							},
 							ids,
 							{ key: `job:${job.id}`, state: "open" },
 						);

@@ -241,14 +241,20 @@ export class ObservationJournal {
 
 	#append(event: ObservationEvent): void {
 		if (!this.#file) return;
-		const line = `${JSON.stringify(event)}\n`;
+		let text = `${JSON.stringify(event)}\n`;
 		try {
 			const size = fs.statSync(this.#file).size;
-			if (size + line.length > this.#maxJournalBytes) fs.renameSync(this.#file, `${this.#file}.1`);
+			if (size + Buffer.byteLength(text) > this.#maxJournalBytes) {
+				fs.renameSync(this.#file, `${this.#file}.1`);
+				// Carry still-open work into the fresh file so a crash after rotation still reports it.
+				let carried = "";
+				for (const opened of this.#open.values()) if (opened !== event) carried += `${JSON.stringify(opened)}\n`;
+				text = carried + text;
+			}
 		} catch (error) {
 			if (!isEnoent(error)) throw error;
 		}
-		fs.appendFileSync(this.#file, line, { mode: 0o600 });
+		fs.appendFileSync(this.#file, text, { mode: 0o600 });
 	}
 }
 

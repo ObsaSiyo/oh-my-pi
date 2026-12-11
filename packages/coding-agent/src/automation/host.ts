@@ -135,23 +135,24 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 		sessionId: string,
 	): Promise<ApprovalOutcome> => {
 		if (approvalPending) return "busy";
-		// An extension policy may decide first: the first `deny` refuses, an `allow` skips the prompt.
-		const policy = await adapter.session().extensionRunner?.emitAutomationRequest({
-			type: "automation_request",
-			op: kind,
-			sessionId,
-			effect: message,
-		});
-		if (policy?.decision === "deny" || policy?.decision === "allow") {
-			const approvalId = approvals.open(kind, title, message, 0);
-			const allowed = policy.decision === "allow" && adapter.sessionId() === sessionId;
-			approvals.resolve(approvalId, allowed ? "approved" : policy.decision === "deny" ? "denied" : "stale");
-			return allowed ? "ok" : policy.decision === "deny" ? "denied" : "stale";
-		}
+		// Claimed before the policy await so a concurrent request cannot slip past it.
 		approvalPending = true;
-		const signal = AbortSignal.timeout(CONFIRM_TIMEOUT_MS);
-		const approvalId = approvals.open(kind, title, message, CONFIRM_TIMEOUT_MS);
 		try {
+			// An extension policy may decide first: the first `deny` refuses, an `allow` skips the prompt.
+			const policy = await adapter.session().extensionRunner?.emitAutomationRequest({
+				type: "automation_request",
+				op: kind,
+				sessionId,
+				effect: message,
+			});
+			if (policy?.decision === "deny" || policy?.decision === "allow") {
+				const approvalId = approvals.open(kind, title, message, 0);
+				const allowed = policy.decision === "allow" && adapter.sessionId() === sessionId;
+				approvals.resolve(approvalId, allowed ? "approved" : policy.decision === "deny" ? "denied" : "stale");
+				return allowed ? "ok" : policy.decision === "deny" ? "denied" : "stale";
+			}
+			const signal = AbortSignal.timeout(CONFIRM_TIMEOUT_MS);
+			const approvalId = approvals.open(kind, title, message, CONFIRM_TIMEOUT_MS);
 			let confirmed = false;
 			try {
 				confirmed = await adapter.confirm(title, message, signal);

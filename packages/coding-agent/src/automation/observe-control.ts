@@ -124,7 +124,7 @@ export function createControlObservation(ctx: ObservationContext, approvals: App
 					}
 					ctx.journal.emit(
 						"cancel",
-						{ target: "subagent", status: outcome.status, message: outcome.message },
+						{ target: "subagent", status: outcome.status, message: bounded(outcome.message, MAX_EFFECT_CHARS) },
 						{ subagentId },
 					);
 					return { ok: true, value: { subagentId, status: outcome.status, message: outcome.message } };

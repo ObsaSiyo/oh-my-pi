@@ -119,6 +119,10 @@ export class PromptScheduler {
 	/** Epoch ms before which a busy session is not offered a due prompt again. */
 	#retryAt = 0;
 	#cancelTimer: (() => void) | undefined;
+	/** The prompt handed to the session right now; a cancel only takes effect if the session does not take it. */
+	#delivering: ScheduledPrompt | undefined;
+	/** The owner cancelled {@link #delivering}; dropped if the session does not take it. */
+	#deliveringCancelled = false;
 
 	constructor(host: PromptSchedulerHost) {
 		this.#host = host;
@@ -161,8 +165,12 @@ export class PromptScheduler {
 		return prompt;
 	}
 
-	/** Drop prompt `id`; false when no pending prompt has it. */
+	/** Drop prompt `id`; false when no pending prompt has it or the session is already taking it. */
 	cancel(id: number): boolean {
+		if (this.#delivering?.id === id) {
+			this.#deliveringCancelled = true;
+			return false;
+		}
 		const remaining = this.#prompts.filter(prompt => prompt.id !== id);
 		if (remaining.length === this.#prompts.length) return false;
 		const dropped = this.#prompts.filter(prompt => prompt.id === id);
@@ -172,15 +180,15 @@ export class PromptScheduler {
 		return true;
 	}
 
-	/** Drop every pending prompt; returns how many there were. */
+	/** Drop every pending prompt the session is not already taking; returns how many were dropped. */
 	cancelAll(): number {
-		const count = this.#prompts.length;
-		if (count === 0) return 0;
-		const dropped = this.#prompts;
-		this.#prompts = [];
+		if (this.#delivering) this.#deliveringCancelled = true;
+		const dropped = this.#prompts.filter(prompt => prompt !== this.#delivering);
+		if (dropped.length === 0) return 0;
+		this.#prompts = this.#prompts.filter(prompt => prompt === this.#delivering);
 		this.#persist();
 		for (const prompt of dropped) this.#emit({ kind: "dropped", prompt, reason: "cancelled" });
-		return count;
+		return dropped.length;
 	}
 
 	/** Called after every change to the pending list; returns the unsubscribe. */
@@ -228,8 +236,18 @@ export class PromptScheduler {
 			for (;;) {
 				const due = this.#prompts[0];
 				if (!due || due.dueAt > this.#clock.now()) break;
-				const delivery = await this.#host.deliver(due);
+				this.#delivering = due;
+				this.#deliveringCancelled = false;
+				const delivery = await this.#host.deliver(due).finally(() => {
+					this.#delivering = undefined;
+				});
 				if (generation !== this.#generation) return;
+				if (delivery === "busy" && this.#deliveringCancelled) {
+					this.#prompts = this.#prompts.filter(prompt => prompt !== due);
+					this.#persist();
+					this.#emit({ kind: "dropped", prompt: due, reason: "cancelled" });
+					continue;
+				}
 				if (delivery === "busy") {
 					this.#retryAt = this.#clock.now() + BUSY_RETRY_MS;
 					break;

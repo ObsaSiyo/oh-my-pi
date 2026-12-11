@@ -81,6 +81,25 @@ describe("observation journal", () => {
 		expect(fs.existsSync(`${file}.1`)).toBe(true);
 		expect(fs.statSync(file).size).toBeLessThanOrEqual(400);
 	});
+
+	it("still reports work opened before a rotation as interrupted after a crash", async () => {
+		const dir = tempDir();
+		const first = new ObservationJournal("s1", { dir, maxJournalBytes: 400 });
+		first.emit("run_start", undefined, { runId: "r1" }, { key: "run:r1", state: "open" });
+		for (let i = 0; i < 10; i++) first.emit("tick", { text: "x".repeat(60) });
+		// The process dies here: no close().
+		const second = new ObservationJournal("s1", { dir, maxJournalBytes: 400 });
+		const page = await second.events(0);
+		const events = page.kind === "events" ? page.events : [];
+		expect(events.map(event => [event.type, event.ids?.runId])).toEqual([["interrupted", "r1"]]);
+	});
+
+	it("caps the journal file in bytes, not characters", () => {
+		const dir = tempDir();
+		const journal = new ObservationJournal("s1", { dir, maxJournalBytes: 400 });
+		for (let i = 0; i < 10; i++) journal.emit("tick", { text: "é".repeat(60) });
+		expect(fs.statSync(path.join(dir, "s1.jsonl")).size).toBeLessThanOrEqual(400);
+	});
 });
 
 describe("observation op routing", () => {

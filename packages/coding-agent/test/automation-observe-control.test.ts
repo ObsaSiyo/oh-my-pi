@@ -1,8 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { ApprovalRegistry, createControlObservation } from "../src/automation/observe-control";
 import type { ObservationContext } from "../src/automation/observe-context";
 import { ObservationJournal } from "../src/automation/observation";
 import type { AgentSession } from "../src/session/agent-session";
+import { AgentRegistry } from "../src/registry/agent-registry";
+
+afterEach(() => AgentRegistry.resetGlobalForTests());
 
 function setup(session: Partial<AgentSession> = {}, interrupt?: ObservationContext["interrupt"]) {
 	const journal = new ObservationJournal("s1", { dir: null });
@@ -81,5 +84,26 @@ describe("control observation", () => {
 		const { module } = setup({ getAgentId: () => "Main" } as Partial<AgentSession>);
 		const result = await module.ops.cancel_subagent.handler({ subagentId: "nope-404" });
 		expect(result).toMatchObject({ ok: false, error: "not_found" });
+	});
+
+	it("bounds the cancel message journalled for a subagent", async () => {
+		const huge = "e".repeat(100_000);
+		AgentRegistry.global().register({
+			id: "sub1",
+			displayName: "sub1",
+			kind: "sub",
+			parentId: "Main",
+			status: "running",
+			session: {
+				abort: async () => {
+					throw new Error(huge);
+				},
+			} as unknown as AgentSession,
+		});
+		const { journal, module } = setup({ getAgentId: () => "Main" } as Partial<AgentSession>);
+		await module.ops.cancel_subagent.handler({ subagentId: "sub1" });
+		const cancel = (await drain(journal)).find(event => event.type === "cancel");
+		expect(cancel).toBeDefined();
+		expect(JSON.stringify(cancel?.data).length).toBeLessThan(10_000);
 	});
 });
