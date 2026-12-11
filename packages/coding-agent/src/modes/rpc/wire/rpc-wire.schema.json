@@ -3655,11 +3655,116 @@
 			],
 			"type": "string"
 		},
+		"CostWarning": {
+			"enum": [
+				"historical_gap",
+				"unknown_charges",
+				"partial_charges",
+				"overrun"
+			],
+			"type": "string"
+		},
+		"OperationChannel": {
+			"enum": [
+				"main",
+				"subagent",
+				"side:compaction",
+				"side:advisor",
+				"side:background",
+				"retry",
+				"scheduled",
+				"loop"
+			],
+			"type": "string"
+		},
+		"BudgetOperation": {
+			"type": "object",
+			"properties": {
+				"operationId": {
+					"type": "string"
+				},
+				"channel": {
+					"anyOf": [
+						{
+							"$ref": "#/$defs/OperationChannel"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"parentOperationId": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"amount": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					],
+					"description": "`null` while open, released or settled as unknown."
+				},
+				"state": {
+					"enum": [
+						"open",
+						"settled",
+						"unknown",
+						"released"
+					],
+					"type": "string"
+				}
+			},
+			"required": [
+				"operationId",
+				"channel",
+				"parentOperationId",
+				"amount",
+				"state"
+			]
+		},
+		"BudgetProvenanceCounts": {
+			"type": "object",
+			"properties": {
+				"measured": {
+					"type": "integer"
+				},
+				"estimated": {
+					"type": "integer"
+				},
+				"unknown": {
+					"type": "integer"
+				}
+			},
+			"required": [
+				"measured",
+				"estimated",
+				"unknown"
+			]
+		},
 		"BudgetSnapshot": {
 			"type": "object",
 			"properties": {
+				"source": {
+					"enum": [
+						"workflow",
+						"session"
+					],
+					"type": "string",
+					"description": "`session`: an unlinked root session's cost ledger, with no ceiling."
+				},
 				"workflowId": {
-					"type": "string"
+					"type": "string",
+					"description": "The workflow id, or the root session id for `source: 'session'`."
 				},
 				"scope": {
 					"anyOf": [
@@ -3701,7 +3806,15 @@
 					]
 				},
 				"ceiling": {
-					"type": "number"
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					],
+					"description": "`null` for a session cost ledger."
 				},
 				"reserved": {
 					"type": "number"
@@ -3724,8 +3837,48 @@
 					"type": "number",
 					"description": "Settled spend beyond the operations' reservations, late settlements included."
 				},
+				"spent": {
+					"type": "number",
+					"description": "Measured plus estimated settled spend; the sum of `byChannel`."
+				},
+				"byChannel": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {
+						"type": "number"
+					},
+					"description": "Settled spend by channel."
+				},
+				"operations": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/BudgetOperation"
+					}
+				},
+				"provenanceCounts": {
+					"$ref": "#/$defs/BudgetProvenanceCounts",
+					"description": "Settled operations by provenance."
+				},
+				"historicalGap": {
+					"type": "integer",
+					"description": "Assistant messages that predate the ledger: charges never recorded."
+				},
 				"remaining": {
-					"type": "number"
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					],
+					"description": "`null` (unknown) with no ceiling, a historical gap or unknown charges; never a false precise balance."
+				},
+				"warnings": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/CostWarning"
+					}
 				},
 				"provenance": {
 					"enum": [
@@ -3757,6 +3910,7 @@
 				}
 			},
 			"required": [
+				"source",
 				"workflowId",
 				"scope",
 				"unit",
@@ -3768,12 +3922,18 @@
 				"unknown",
 				"partial",
 				"overrun",
+				"spent",
+				"byChannel",
+				"operations",
+				"provenanceCounts",
+				"historicalGap",
 				"remaining",
+				"warnings",
 				"provenance",
 				"status",
 				"exclusions"
 			],
-			"description": "The linked workflow budget, from its envelope and ledger."
+			"description": "The linked workflow budget, or an unlinked session's cost ledger."
 		},
 		"ScheduledPromptInfo": {
 			"type": "object",

@@ -29,7 +29,7 @@ import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { type Accessor, computed, type Signal, signal } from "@oh-my-pi/pi-tui";
 import { getActiveProfile, getProjectDir, logger } from "@oh-my-pi/pi-utils";
 import { onBudgetEvent } from "../../budget/events";
-import { type BudgetSnapshot, budgetSnapshot } from "../../budget/visibility";
+import { type BudgetSnapshot, sessionBudgetSnapshot } from "../../budget/visibility";
 import type { AgentViewSession } from "../../session/agent-session-handle";
 import { type AiuTotals, sessionAiu } from "../../session/aiu-billing";
 import { latestJobWidget } from "../../tools/details/job-widget";
@@ -606,20 +606,14 @@ export class SessionStatusLine implements StatusLineModel {
 		return timer;
 	}
 
-	/** Re-read the linked workflow's budget for the `budget` segment; unlinked sessions show none. */
+	/** Re-read the session's budget (linked workflow, else its cost ledger) for the `budget` segment. */
 	#refreshBudget(): void {
 		const session = this.#session;
-		const manager = session.sessionManager as { getWorkflowId?(): string | undefined };
-		const workflowId = manager.getWorkflowId?.();
-		if (!workflowId) {
-			this.#budget.set(undefined);
-			return;
-		}
-		budgetSnapshot(workflowId).then(
+		sessionBudgetSnapshot(session.sessionManager).then(
 			snapshot => {
-				if (!this.#disposed && this.#session === session) this.#budget.set(snapshot);
+				if (!this.#disposed && this.#session === session) this.#budget.set(snapshot ?? undefined);
 			},
-			(error: unknown) => logger.warn("budget snapshot failed", { workflowId, error: String(error) }),
+			(error: unknown) => logger.warn("budget snapshot failed", { error: String(error) }),
 		);
 	}
 

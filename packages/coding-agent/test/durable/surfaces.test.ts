@@ -43,6 +43,13 @@ beforeEach(async () => {
 			partial: 0,
 			overrun: 0,
 			exclusions: [...COST_EXCLUSIONS],
+			source: "workflow",
+			spent: 3,
+			byChannel: { main: 3 },
+			operations: [],
+			provenanceCounts: { measured: 1, estimated: 0, unknown: 0 },
+			historicalGap: 0,
+			warnings: [],
 		}),
 	};
 });

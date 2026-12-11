@@ -3397,23 +3397,159 @@ func (v *CostExclusion) UnmarshalJSON(data []byte) error {
 	return unknownValue("CostExclusion", s)
 }
 
-// The linked workflow budget, from its envelope and ledger.
+type CostWarning string
+
+const (
+	CostWarningHistoricalGap  CostWarning = "historical_gap"
+	CostWarningUnknownCharges CostWarning = "unknown_charges"
+	CostWarningPartialCharges CostWarning = "partial_charges"
+	CostWarningOverrun        CostWarning = "overrun"
+)
+
+func (v *CostWarning) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "CostWarning")
+	if err != nil {
+		return err
+	}
+	switch value := CostWarning(s); value {
+	case CostWarningHistoricalGap, CostWarningUnknownCharges, CostWarningPartialCharges, CostWarningOverrun:
+		*v = value
+		return nil
+	}
+	return unknownValue("CostWarning", s)
+}
+
+type OperationChannel string
+
+const (
+	OperationChannelMain           OperationChannel = "main"
+	OperationChannelSubagent       OperationChannel = "subagent"
+	OperationChannelSideCompaction OperationChannel = "side:compaction"
+	OperationChannelSideAdvisor    OperationChannel = "side:advisor"
+	OperationChannelSideBackground OperationChannel = "side:background"
+	OperationChannelRetry          OperationChannel = "retry"
+	OperationChannelScheduled      OperationChannel = "scheduled"
+	OperationChannelLoop           OperationChannel = "loop"
+)
+
+func (v *OperationChannel) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "OperationChannel")
+	if err != nil {
+		return err
+	}
+	switch value := OperationChannel(s); value {
+	case OperationChannelMain, OperationChannelSubagent, OperationChannelSideCompaction, OperationChannelSideAdvisor, OperationChannelSideBackground, OperationChannelRetry, OperationChannelScheduled, OperationChannelLoop:
+		*v = value
+		return nil
+	}
+	return unknownValue("OperationChannel", s)
+}
+
+type BudgetOperation struct {
+	OperationID       string            `json:"operationId"`
+	Channel           *OperationChannel `json:"channel"`
+	ParentOperationID *string           `json:"parentOperationId"`
+	// `null` while open, released or settled as unknown.
+	Amount *float64             `json:"amount"`
+	State  BudgetOperationState `json:"state"`
+}
+
+func (v *BudgetOperation) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BudgetOperation", v.decodeFrom)
+}
+
+func (v *BudgetOperation) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BudgetOperation
+	d := fieldDecoder{raw: raw, owner: "BudgetOperation"}
+	d.required("operationId", &out.OperationID)
+	d.nullable("channel", &out.Channel)
+	d.nullable("parentOperationId", &out.ParentOperationID)
+	d.nullable("amount", &out.Amount)
+	d.required("state", &out.State)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type BudgetOperationState string
+
+const (
+	BudgetOperationStateOpen     BudgetOperationState = "open"
+	BudgetOperationStateSettled  BudgetOperationState = "settled"
+	BudgetOperationStateUnknown  BudgetOperationState = "unknown"
+	BudgetOperationStateReleased BudgetOperationState = "released"
+)
+
+func (v *BudgetOperationState) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetOperationState")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetOperationState(s); value {
+	case BudgetOperationStateOpen, BudgetOperationStateSettled, BudgetOperationStateUnknown, BudgetOperationStateReleased:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetOperationState", s)
+}
+
+type BudgetProvenanceCounts struct {
+	Measured  int64 `json:"measured"`
+	Estimated int64 `json:"estimated"`
+	Unknown   int64 `json:"unknown"`
+}
+
+func (v *BudgetProvenanceCounts) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "BudgetProvenanceCounts", v.decodeFrom)
+}
+
+func (v *BudgetProvenanceCounts) decodeFrom(raw map[string]json.RawMessage) error {
+	var out BudgetProvenanceCounts
+	d := fieldDecoder{raw: raw, owner: "BudgetProvenanceCounts"}
+	d.required("measured", &out.Measured)
+	d.required("estimated", &out.Estimated)
+	d.required("unknown", &out.Unknown)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+// The linked workflow budget, or an unlinked session's cost ledger.
 type BudgetSnapshot struct {
+	// `session`: an unlinked root session's cost ledger, with no ceiling.
+	Source BudgetSnapshotSource `json:"source"`
+	// The workflow id, or the root session id for `source: 'session'`.
 	WorkflowID string               `json:"workflowId"`
 	Scope      *BudgetSnapshotScope `json:"scope"`
 	Unit       *BudgetSnapshotUnit  `json:"unit"`
 	Period     *BudgetPeriod        `json:"period"`
-	Ceiling    float64              `json:"ceiling"`
-	Reserved   float64              `json:"reserved"`
-	Measured   float64              `json:"measured"`
-	Estimated  float64              `json:"estimated"`
+	// `null` for a session cost ledger.
+	Ceiling   *float64 `json:"ceiling"`
+	Reserved  float64  `json:"reserved"`
+	Measured  float64  `json:"measured"`
+	Estimated float64  `json:"estimated"`
 	// Operations settled without a measured or estimated amount.
 	Unknown int64 `json:"unknown"`
 	// Operations settled from an aborted or failed stream's reported usage.
 	Partial int64 `json:"partial"`
 	// Settled spend beyond the operations' reservations, late settlements included.
-	Overrun    float64                  `json:"overrun"`
-	Remaining  float64                  `json:"remaining"`
+	Overrun float64 `json:"overrun"`
+	// Measured plus estimated settled spend; the sum of `byChannel`.
+	Spent float64 `json:"spent"`
+	// Settled spend by channel.
+	ByChannel  map[string]float64 `json:"byChannel"`
+	Operations []BudgetOperation  `json:"operations"`
+	// Settled operations by provenance.
+	ProvenanceCounts BudgetProvenanceCounts `json:"provenanceCounts"`
+	// Assistant messages that predate the ledger: charges never recorded.
+	HistoricalGap int64 `json:"historicalGap"`
+	// `null` (unknown) with no ceiling, a historical gap or unknown charges; never a false precise balance.
+	Remaining  *float64                 `json:"remaining"`
+	Warnings   []CostWarning            `json:"warnings"`
 	Provenance BudgetSnapshotProvenance `json:"provenance"`
 	// `stopped`: admission ended on cost.
 	Status BudgetSnapshotStatus `json:"status"`
@@ -3429,18 +3565,25 @@ func (v *BudgetSnapshot) UnmarshalJSON(data []byte) error {
 func (v *BudgetSnapshot) decodeFrom(raw map[string]json.RawMessage) error {
 	var out BudgetSnapshot
 	d := fieldDecoder{raw: raw, owner: "BudgetSnapshot"}
+	d.required("source", &out.Source)
 	d.required("workflowId", &out.WorkflowID)
 	d.nullable("scope", &out.Scope)
 	d.nullable("unit", &out.Unit)
 	d.nullable("period", &out.Period)
-	d.required("ceiling", &out.Ceiling)
+	d.nullable("ceiling", &out.Ceiling)
 	d.required("reserved", &out.Reserved)
 	d.required("measured", &out.Measured)
 	d.required("estimated", &out.Estimated)
 	d.required("unknown", &out.Unknown)
 	d.required("partial", &out.Partial)
 	d.required("overrun", &out.Overrun)
-	d.required("remaining", &out.Remaining)
+	d.required("spent", &out.Spent)
+	d.required("byChannel", &out.ByChannel)
+	d.required("operations", &out.Operations)
+	d.required("provenanceCounts", &out.ProvenanceCounts)
+	d.required("historicalGap", &out.HistoricalGap)
+	d.nullable("remaining", &out.Remaining)
+	d.required("warnings", &out.Warnings)
 	d.required("provenance", &out.Provenance)
 	d.required("status", &out.Status)
 	d.required("exclusions", &out.Exclusions)
@@ -3450,6 +3593,26 @@ func (v *BudgetSnapshot) decodeFrom(raw map[string]json.RawMessage) error {
 	}
 	*v = out
 	return nil
+}
+
+type BudgetSnapshotSource string
+
+const (
+	BudgetSnapshotSourceWorkflow BudgetSnapshotSource = "workflow"
+	BudgetSnapshotSourceSession  BudgetSnapshotSource = "session"
+)
+
+func (v *BudgetSnapshotSource) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "BudgetSnapshotSource")
+	if err != nil {
+		return err
+	}
+	switch value := BudgetSnapshotSource(s); value {
+	case BudgetSnapshotSourceWorkflow, BudgetSnapshotSourceSession:
+		*v = value
+		return nil
+	}
+	return unknownValue("BudgetSnapshotSource", s)
 }
 
 type BudgetSnapshotScope string

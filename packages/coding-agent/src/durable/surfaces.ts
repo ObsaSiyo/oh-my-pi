@@ -21,7 +21,13 @@ export interface StatusRow {
 	name: string;
 	state: BotState;
 	nextWakeAt?: number;
-	budget?: { workflowId: string; unit: string | null; ceiling: number; remaining: number; status: string };
+	budget?: {
+		workflowId: string;
+		unit: string | null;
+		ceiling: number | null;
+		remaining: number | null;
+		status: string;
+	};
 	lastResult?: { ts: number; data: Record<string, unknown> };
 }
 
@@ -65,7 +71,9 @@ export function formatStatusRow(r: StatusRow): string {
 	const parts = [r.name.padEnd(20), r.state.padEnd(16)];
 	parts.push(`next: ${r.nextWakeAt ? new Date(r.nextWakeAt).toISOString() : "-"}`);
 	parts.push(
-		r.budget ? `budget: ${r.budget.remaining}/${r.budget.ceiling} ${r.budget.unit ?? ""}`.trim() : "budget: -",
+		r.budget
+			? `budget: ${r.budget.remaining ?? "unknown"}/${r.budget.ceiling ?? "none"} ${r.budget.unit ?? ""}`.trim()
+			: "budget: -",
 	);
 	if (r.lastResult) parts.push(`last: ${JSON.stringify(r.lastResult.data).slice(0, 80)}`);
 	return parts.join("  ");

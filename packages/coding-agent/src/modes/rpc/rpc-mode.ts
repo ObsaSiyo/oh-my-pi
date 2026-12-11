@@ -22,7 +22,7 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
 import { jobRows } from "../../automation/observe-jobs-todos";
-import { linkedBudgetSnapshot } from "../../budget/visibility";
+import { sessionBudgetSnapshot } from "../../budget/visibility";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
 import {
 	type ExtensionAskDialogQuestion,
@@ -3512,7 +3512,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			}
 
 			case "get_budget":
-				return success(id, "get_budget", await linkedBudgetSnapshot(session.sessionManager));
+				return success(id, "get_budget", await sessionBudgetSnapshot(session.sessionManager));
 
 			case "schedule_list": {
 				const prompts = session.scheduledPrompts.prompts.map(({ id, text, dueAt }) => ({ id, text, dueAt }));

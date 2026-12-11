@@ -774,13 +774,36 @@ export interface BudgetPeriod {
 
 export type CostExclusion = "external-commands" | "unmetered-providers" | "charges-outside-omp";
 
-/** The linked workflow budget, from its envelope and ledger. */
+export type CostWarning = "historical_gap" | "unknown_charges" | "partial_charges" | "overrun";
+
+export type OperationChannel = "main" | "subagent" | "side:compaction" | "side:advisor" | "side:background" | "retry" | "scheduled" | "loop";
+
+export interface BudgetOperation {
+	operationId: string;
+	channel: OperationChannel | null;
+	parentOperationId: string | null;
+	/** `null` while open, released or settled as unknown. */
+	amount: number | null;
+	state: "open" | "settled" | "unknown" | "released";
+}
+
+export interface BudgetProvenanceCounts {
+	measured: number;
+	estimated: number;
+	unknown: number;
+}
+
+/** The linked workflow budget, or an unlinked session's cost ledger. */
 export interface BudgetSnapshot {
+	/** `session`: an unlinked root session's cost ledger, with no ceiling. */
+	source: "workflow" | "session";
+	/** The workflow id, or the root session id for `source: 'session'`. */
 	workflowId: string;
 	scope: "session" | "workflow" | "child-group" | null;
 	unit: "usd" | "tokens" | null;
 	period: BudgetPeriod | null;
-	ceiling: number;
+	/** `null` for a session cost ledger. */
+	ceiling: number | null;
 	reserved: number;
 	measured: number;
 	estimated: number;
@@ -790,7 +813,18 @@ export interface BudgetSnapshot {
 	partial: number;
 	/** Settled spend beyond the operations' reservations, late settlements included. */
 	overrun: number;
-	remaining: number;
+	/** Measured plus estimated settled spend; the sum of `byChannel`. */
+	spent: number;
+	/** Settled spend by channel. */
+	byChannel: Record<string, number>;
+	operations: BudgetOperation[];
+	/** Settled operations by provenance. */
+	provenanceCounts: BudgetProvenanceCounts;
+	/** Assistant messages that predate the ledger: charges never recorded. */
+	historicalGap: number;
+	/** `null` (unknown) with no ceiling, a historical gap or unknown charges; never a false precise balance. */
+	remaining: number | null;
+	warnings: CostWarning[];
 	provenance: "provider-measured" | "estimate" | "unknown";
 	/** `stopped`: admission ended on cost. */
 	status: "active" | "stopped" | "closed" | "unknown";
