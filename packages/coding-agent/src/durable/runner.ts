@@ -36,6 +36,7 @@ import {
 	botsRoot,
 	ensurePrivateDir,
 	openBotStore,
+	readBotEvents,
 	readJson,
 	RevisionConflict,
 	writeJsonAtomic,
@@ -44,6 +45,7 @@ import { statusRows } from "./surfaces";
 import { fireWebhook, startTriggers } from "./triggers";
 import {
 	AUTO_REVIEW,
+	type BotEvent,
 	type BotEventType,
 	type BotId,
 	type BotRecord,
@@ -52,7 +54,8 @@ import {
 	type WakeRecord,
 } from "./types";
 import { type CompletionSignal, TodoWatch } from "./todo-watch";
-import { type RunUsage, usageDelta, usageFromStats } from "./usage";
+import { fillSubagentUsage } from "./subagent-usage";
+import { blockingSubagents, type RunUsage, readSubagentRows, sessionTreeUsage, usageDelta } from "./usage";
 import { openWakeQueue } from "./wakes";
 
 export const DEFAULT_CONCURRENCY = 2;
@@ -144,6 +147,8 @@ export interface SupervisorDeps {
 	beforeTick?(now: number): void | Promise<void>;
 	/** Long-lived side services (HTTP adapter, triggers); returns their stop. */
 	startServices?(): Promise<() => void | Promise<void>>;
+	/** The bot's journal (newest last), to tell blocking subagents from background ones. */
+	readEvents?(botId: BotId): Promise<BotEvent[]>;
 	/** HEAD of the bot's workspace at run start (`run_start.head`), so surfaces count the run's commits. */
 	headSha?(cwd: string): Promise<string | undefined>;
 	/** A batch of the run's journal was checked for stale todos (`steered`: the signal steered for). Tests. */
@@ -174,7 +179,7 @@ interface Run {
 	ended: boolean;
 	result: PromiseWithResolvers<RunOutcome>;
 	/** Tokens and cost of this run, and the session's cumulative total at its end. */
-	usage?: { run: RunUsage; session: RunUsage };
+	usage?: { run: RunUsage; session: RunUsage; inclSubagents: boolean };
 	/** The run's final assistant text, one bounded line. */
 	summary?: string;
 }
@@ -186,9 +191,7 @@ interface Session {
 	idleTimer?: unknown;
 	ui: AbortController;
 	stateRequest?: string;
-	/** Pending `get_session_stats`: `baseline` at spawn, `end` after a run's `agent_end`. */
-	statsRequest?: { id: string; purpose: "baseline" | "end" };
-	/** The session's cumulative usage at spawn or the last run's end; absent for an adopted child. */
+	/** The session tree's cumulative usage when the current run was delivered; absent when unknown. */
 	statsBaseline?: RunUsage;
 	/** requestId of the wake whose `queue_prompt` awaits the endpoint's answer. */
 	delivering?: string;
@@ -318,7 +321,6 @@ export class Supervisor {
 		}
 		if (!session) {
 			session = this.#attach(bot.id, this.#deps.spawn(await this.#spawnSpec(bot)));
-			this.#requestStats(session, "baseline");
 			send(session, { id: `automation-${++this.#seq}`, type: "set_automation", enabled: true });
 		}
 		const run = newRun(wake.id, wake.requestId);
@@ -353,6 +355,15 @@ export class Supervisor {
 			if (typeof sessionId === "string") {
 				session.sessionId = sessionId;
 				await this.#deps.hosts?.set(session.botId, { pid, sessionId });
+				// The run's baseline: the session tree's total before its prompt goes in.
+				const baseline = await this.#sessionUsage(session);
+				session.statsBaseline = baseline?.usage;
+				if (baseline)
+					await this.#deps.journal(session.botId, "run_baseline", {
+						wakeId: wake.id,
+						sessionUsage: baseline.usage,
+						...(baseline.inclSubagents ? { inclSubagents: true } : {}),
+					});
 				const request = { op: "queue_prompt", sessionId, prompt: wake.prompt, requestId: wake.requestId };
 				result = await ask(request);
 				// Outcome unknown: re-send while the host lives (its dedupe replays the first answer).
@@ -490,9 +501,38 @@ export class Supervisor {
 		return session;
 	}
 
-	#requestStats(session: Session, purpose: "baseline" | "end"): void {
-		session.statsRequest = { id: `stats-${++this.#seq}`, purpose };
-		send(session, { id: session.statsRequest.id, type: "get_session_stats" });
+	/**
+	 * The session tree's cumulative usage from the child's endpoint: `status` stats, plus the
+	 * `subagents` rows when the host's stats predate `subagentTree` ({@link sessionTreeUsage}).
+	 */
+	async #sessionUsage(session: Session): Promise<{ usage: RunUsage; inclSubagents: boolean } | undefined> {
+		const pid = session.child.pid;
+		try {
+			const status = await this.#deps.automation(pid, { op: "status" });
+			const value = status.ok && isRecord(status.value) ? status.value : undefined;
+			const stats = value && isRecord(value.observation) ? value.observation.stats : undefined;
+			if (!isRecord(stats)) return undefined;
+			if (isRecord(stats.subagentTree)) return sessionTreeUsage(stats);
+			const listed = await this.#deps.automation(pid, { op: "subagents" });
+			const rows = await fillSubagentUsage(listed.ok ? readSubagentRows(listed.value) : []);
+			const events = rows.length > 0 ? ((await this.#deps.readEvents?.(session.botId)) ?? []) : [];
+			return sessionTreeUsage(stats, rows, blockingSubagents(events, rows));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** After `agent_end`: record the run's usage against its baseline, then settle it through `get_state`. */
+	async #endUsage(session: Session, run: Run): Promise<void> {
+		const current = await this.#sessionUsage(session);
+		// Without a baseline (adopted child) the run's share is unknown: record none.
+		if (current && session.statsBaseline)
+			run.usage = {
+				run: usageDelta(current.usage, session.statsBaseline),
+				session: current.usage,
+				inclSubagents: current.inclSubagents,
+			};
+		if (session.run === run && !session.closed) this.#requestState(session);
 	}
 
 	#requestState(session: Session): void {
@@ -502,20 +542,6 @@ export class Supervisor {
 
 	async #onFrame(session: Session, frame: Frame): Promise<void> {
 		const run = session.run;
-		if (frame.type === "response" && frame.id !== undefined && frame.id === session.statsRequest?.id) {
-			const { purpose } = session.statsRequest;
-			session.statsRequest = undefined;
-			const current = frame.success === false ? undefined : usageFromStats(frame.data);
-			if (purpose === "baseline") session.statsBaseline ??= current;
-			else {
-				// Without a baseline (adopted child) the run's share is unknown: record none.
-				if (current && session.statsBaseline && run)
-					run.usage = { run: usageDelta(current, session.statsBaseline), session: current };
-				if (current) session.statsBaseline = current;
-				if (run?.ended) this.#requestState(session);
-			}
-			return;
-		}
 		if (frame.type === "response") {
 			if (frame.id !== undefined && frame.id === session.stateRequest) {
 				session.stateRequest = undefined;
@@ -531,7 +557,7 @@ export class Supervisor {
 			const summary = lastAssistantText(frame.messages);
 			if (summary) run.summary = summary;
 			// Usage first, then state (whose reply settles the run).
-			this.#requestStats(session, "end");
+			void this.#endUsage(session, run);
 			return;
 		}
 		if (frame.type === "extension_ui_request" && typeof frame.id === "string") {
@@ -616,7 +642,13 @@ export class Supervisor {
 			status: outcome.status,
 			...(outcome.error ? { error: outcome.error } : {}),
 			...(retryAt !== undefined ? { retryAt } : {}),
-			...(run.usage ? { usage: run.usage.run, sessionUsage: run.usage.session } : {}),
+			...(run.usage
+				? {
+						usage: run.usage.run,
+						sessionUsage: run.usage.session,
+						...(run.usage.inclSubagents ? { inclSubagents: true } : {}),
+					}
+				: {}),
 			...(run.summary ? { summary: run.summary } : {}),
 		});
 		const bot = await this.#updateBot(session.botId, {
@@ -920,6 +952,7 @@ export function defaultSupervisorDeps(
 		bots: { get: id => store.get(id), update: (id, p, r) => store.update(id, p, r) },
 		journal: appendBotEvent,
 		memory: botId => memoryContext(botId, { root }),
+		readEvents: botId => readBotEvents(botId, { root, limit: 2000 }),
 		headSha: async cwd => (await vcs.git(cwd)?.headSha()) ?? undefined,
 		automation: (pid, request) => requestAutomation(request, { pid }),
 		hosts: { set: (botId, host) => writeBotHost(botId, host, root), clear: botId => clearBotHost(botId, root) },

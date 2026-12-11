@@ -66,6 +66,9 @@ export function durableBotRowText(row: BotPanelRow, now: number): DurableBotRowT
 	if (row.state === "running" && row.runStartedAt !== undefined)
 		meta.push(formatDuration(Math.max(0, now - row.runStartedAt)));
 	if (row.runUsage) meta.push(`${formatNumber(row.runUsage.total)} tok ${formatCost(row.runUsage.cost)}`);
+	// No run-start total: the live session total, labelled so it never reads as the run's.
+	else if (row.sessionUsage)
+		meta.push(`${formatNumber(row.sessionUsage.total)} tok ${formatCost(row.sessionUsage.cost)} session`);
 	if (row.budget) meta.push(formatBudgetPair(row.budget.spent, row.budget.ceiling));
 	else if (row.totals.runs > 0 || row.totals.cost > 0) meta.push(`${formatCost(row.totals.cost)} total`);
 	if (row.todos && row.todos.total > 0) {

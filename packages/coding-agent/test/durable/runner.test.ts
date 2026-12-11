@@ -263,7 +263,7 @@ describe("Supervisor", () => {
 		expect(log.some(m => m.type === "prompt")).toBe(false);
 		expect(h.queue.get(w.id)?.status).toBe("delivered");
 		expect(h.bots.get("b1")).toMatchObject({ state: "idle", sessionFile: "/sessions/s1.jsonl" });
-		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_end"]);
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end"]);
 		// Idle child is closed after idleMs on the injected timer.
 		const idle = h.timers.find(t => t.ms === 60_000 && !t.cleared);
 		expect(idle).toBeDefined();
@@ -281,7 +281,7 @@ describe("Supervisor", () => {
 		expect((await run.done).status).toBe("interrupted");
 		expect(h.queue.get(w.id)?.status).toBe("failed");
 		expect(h.bots.get("b1")?.state).toBe("failed");
-		expect(h.events.map(e => e.type)).toEqual(["run_start", "interrupted"]);
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "interrupted"]);
 		expect(await sup.tick()).toHaveLength(0);
 		expect(h.spawned).toHaveLength(1);
 		await sup.stop("test");
@@ -306,6 +306,33 @@ describe("Supervisor", () => {
 		expect(ends.map(e => e.data.usage)).toEqual([run, run]);
 		expect(ends[1].data.sessionUsage).toMatchObject({ input: 3000, cost: 1.5 });
 		expect(ends[0].data.summary).toBe("done do req-u1");
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("on an older host, charges the run the subagents it started, from the subagents op", async () => {
+		// costbot: own $0.797 per run; Card01 ($0.99) existed before this run, Card02 ($8.91) started in it.
+		const step = { input: 700_000, output: 45_000, cacheRead: 0, cacheWrite: 0, cost: 0.797 };
+		const subagents = [
+			{ id: "Card01", status: "completed", tokens: 310_000, cost: 0.99 },
+			{ id: "Card02", status: "running", tokens: 2_900_000, cost: 8.91, fromRun: 1 },
+		];
+		const h = harness("ok", {
+			env: { FAKE_RPC_STATS: JSON.stringify({ step }), FAKE_RPC_SUBAGENTS: JSON.stringify(subagents) },
+		});
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-old");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect((await run.done).status).toBe("completed");
+		expect(h.events.find(e => e.type === "run_baseline")?.data).toMatchObject({
+			sessionUsage: { cost: 0.99, total: 310_000 },
+			inclSubagents: true,
+		});
+		const end = h.events.find(e => e.type === "run_end")!.data;
+		expect(end.inclSubagents).toBe(true);
+		expect((end.usage as { cost: number }).cost).toBeCloseTo(0.797 + 8.91, 6);
+		expect((end.usage as { total: number }).total).toBe(745_000 + 2_900_000);
 		killAll(h);
 		await sup.stop("test");
 	});
@@ -504,8 +531,8 @@ describe("Supervisor", () => {
 		expect(await run.done).toEqual({ status: "retry", error: "busy: fake busy" });
 		expect(h.queue.get(w.id)).toMatchObject({ status: "pending", dueAt: 3_000, attempts: 1 });
 		expect(received(h).some(m => m.type === "queued_prompt")).toBe(false);
-		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_end"]);
-		expect(h.events[1].data).toMatchObject({ status: "retry", retryAt: 3_000 });
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end"]);
+		expect(h.events[2].data).toMatchObject({ status: "retry", retryAt: 3_000 });
 		expect(h.bots.get("b1")?.state).toBe("idle");
 		killAll(h);
 		await sup.stop("test");
@@ -519,7 +546,10 @@ describe("Supervisor", () => {
 		const [run] = await sup.tick();
 		expect(await run.done).toEqual({ status: "failed", error: "denied: fake denied" });
 		expect(h.queue.get(w.id)?.status).toBe("failed");
-		expect(h.events[1]).toMatchObject({ type: "run_end", data: { status: "failed", error: "denied: fake denied" } });
+		expect(h.events.find(e => e.type === "run_end")).toMatchObject({
+			type: "run_end",
+			data: { status: "failed", error: "denied: fake denied" },
+		});
 		expect(await sup.tick()).toHaveLength(0);
 		killAll(h);
 		await sup.stop("test");

@@ -13,7 +13,9 @@
  * Every received line is appended to FAKE_RPC_LOG; args go first as `{"argv": [...]}`; a prompt
  * the endpoint queued is logged as `{"type":"queued_prompt", requestId, prompt}`.
  * `get_session_stats` answers cumulative usage: FAKE_RPC_STATS `{base, step}` (tokens + cost), the
- * base plus one step per prompt run; zeros when unset.
+ * base plus one step per prompt run; zeros when unset. The endpoint's `status` carries them as
+ * `observation.stats`; its `subagents` op lists FAKE_RPC_SUBAGENTS rows whose `fromRun` (default 0)
+ * is at most the number of prompts run.
  * `test_events {events}` appends journal events the endpoint's `events` op long-polls (unbounded wait;
  * a dead child fails the poll). `queue_prompt` with `mode: "steer"` asks the client to confirm
  * (`ui-steer-<n>`), then logs `{"type":"steered", requestId, prompt}` instead of starting a run.
@@ -53,7 +55,10 @@ function sessionStats() {
 	return {
 		tokens: { ...tokens, reasoning: 0, total: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite },
 		cost: at("cost"),
-		subagentTree: { cost: at("treeCost"), tokens: at("treeTokens") },
+		// A host that predates `subagentTree` (no tree spend configured) omits it.
+		...(statsSpec.step?.treeCost !== undefined || statsSpec.base?.treeCost !== undefined
+			? { subagentTree: { cost: at("treeCost"), tokens: at("treeTokens") } }
+			: {}),
 	};
 }
 
@@ -130,7 +135,12 @@ async function queuePrompt(req: Record<string, unknown>): Promise<unknown> {
 
 async function endpoint(req: Record<string, unknown>): Promise<unknown> {
 	if (!enabled) return { ok: false, error: "unavailable", message: "endpoint off" };
-	if (req.op === "status") return { ok: true, value: { pid: process.pid, sessionId: "s1" } };
+	if (req.op === "status")
+		return { ok: true, value: { pid: process.pid, sessionId: "s1", observation: { stats: sessionStats() } } };
+	if (req.op === "subagents") {
+		const rows = JSON.parse(process.env.FAKE_RPC_SUBAGENTS ?? "[]") as Array<{ fromRun?: number }>;
+		return { ok: true, value: { subagents: rows.filter(row => (row.fromRun ?? 0) <= runs), truncated: false } };
+	}
 	if (req.op === "events") return events(req);
 	if (req.op !== "queue_prompt") return { ok: false, error: "invalid_operation", message: String(req.op) };
 	const id = typeof req.requestId === "string" ? req.requestId : undefined;

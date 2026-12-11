@@ -15,15 +15,20 @@ import { pending } from "./inbox";
 import { botsRoot } from "./store";
 import { type StatusRow, statusRows, type SurfaceDeps } from "./surfaces";
 import type { BotEvent, BotId, BotState, InboxItem } from "./types";
+import { fillSubagentUsage } from "./subagent-usage";
 import {
+	activeSubagents,
+	blockingSubagents,
 	type BotUsageTotals,
 	botUsageTotals,
 	type RunHistoryEntry,
 	type RunUsage,
 	readUsage,
+	readSubagentRows,
 	runHistory,
+	type SubagentUsageRow,
+	sessionTreeUsage,
 	usageDelta,
-	usageFromStats,
 } from "./usage";
 
 /** Journal events scanned per bot for totals, the current run and activity. */
@@ -37,6 +42,8 @@ export interface BotPanelDeps extends SurfaceDeps {
 	automation(pid: number, request: AutomationRequest): Promise<AutomationResult<unknown>>;
 	pendingApprovals(botId: BotId): Promise<InboxItem[]>;
 	now(): number;
+	/** Subagent rows with tokens and cost filled from their session files where the host gave none. */
+	fillSubagentUsage(rows: readonly SubagentUsageRow[]): Promise<SubagentUsageRow[]>;
 	/** A task file's text; undefined when unreadable. */
 	readTaskFile(file: string): Promise<string | undefined>;
 	/** Commits on the workspace's branch after `base` (its HEAD at run start); undefined when unknown. */
@@ -51,8 +58,12 @@ export interface BotPanelRow {
 	pausedReason?: string;
 	/** Start of the run in flight. */
 	runStartedAt?: number;
-	/** Tokens and cost of the run in flight (live host stats minus the session's last recorded total). */
+	/** Tokens and cost of the run in flight: the session tree's live total minus its total at run start. */
 	runUsage?: RunUsage;
+	/** The live session tree's total when the run's start total is unknown (shown as `session`, not the run's). */
+	sessionUsage?: RunUsage;
+	/** `runUsage`/`sessionUsage` include subagents (the host's tree, or its `subagents` rows). */
+	inclSubagents?: boolean;
 	totals: BotUsageTotals;
 	/** USD envelope: cumulative journaled cost against its ceiling. */
 	budget?: { workflowId: string; spent: number; ceiling: number; unit: string | null; status: string };
@@ -122,13 +133,44 @@ function lastResultText(events: readonly BotEvent[]): string | undefined {
 	return undefined;
 }
 
+/** What a live host reported: `status.observation` and, when fetched, its `subagents` rows. */
+interface LiveHost {
+	observation?: Record<string, unknown>;
+	subagents?: SubagentUsageRow[];
+}
+
+/**
+ * The session tree's total when the current run started: its `run_baseline` (or a `run_start` that
+ * carries one), else the previous `run_end`'s session total; undefined when none is recorded.
+ */
+export function runBaseline(events: readonly BotEvent[]): RunUsage | undefined {
+	let i = events.length - 1;
+	let baseline: RunUsage | undefined;
+	for (; i >= 0; i--) {
+		const e = events[i];
+		if (e.type === "run_baseline") baseline ??= readUsage(e.data.sessionUsage);
+		if (e.type === "run_start") {
+			baseline ??= readUsage(e.data.sessionUsage);
+			break;
+		}
+	}
+	if (baseline) return baseline;
+	for (i--; i >= 0; i--) {
+		const e = events[i];
+		if (e.type === "run_end" || e.type === "interrupted") return readUsage(e.data.sessionUsage);
+		if (e.type === "run_start") return undefined;
+	}
+	return undefined;
+}
+
 function buildRow(
 	status: StatusRow,
 	events: readonly BotEvent[],
-	observation: Record<string, unknown> | undefined,
+	live: LiveHost | undefined,
 	approvals: number,
 	pausedReason: string | undefined,
 ): BotPanelRow {
+	const observation = live?.observation;
 	const totals = botUsageTotals(events);
 	const row: BotPanelRow = {
 		id: status.id,
@@ -148,24 +190,29 @@ function buildRow(
 			unit: status.budget.unit,
 			status: status.budget.status,
 		};
-	// The run in flight: a run_start after the last run_end/interrupted. The session's total at that
-	// run_end is the baseline live stats are measured against.
-	let sessionTotal: RunUsage | undefined;
+	// The run in flight: a run_start after the last run_end/interrupted.
 	for (let i = events.length - 1; i >= 0; i--) {
 		const e = events[i];
-		if (e.type === "run_end" || e.type === "interrupted") {
-			sessionTotal = readUsage(e.data.sessionUsage);
+		if (e.type === "run_end" || e.type === "interrupted") break;
+		if (e.type === "run_start" && status.state !== "idle") {
+			row.runStartedAt = e.ts;
 			break;
 		}
-		if (e.type === "run_start" && row.runStartedAt === undefined && status.state !== "idle") row.runStartedAt = e.ts;
 	}
 	if (observation) {
-		const live = usageFromStats(observation.stats);
-		if (live && row.runStartedAt !== undefined) row.runUsage = usageDelta(live, sessionTotal);
+		const rows = live?.subagents ?? [];
+		const tree = sessionTreeUsage(observation.stats, rows, blockingSubagents(events, rows));
+		if (tree) {
+			const baseline = row.runStartedAt !== undefined ? runBaseline(events) : undefined;
+			if (baseline) row.runUsage = usageDelta(tree.usage, baseline);
+			else row.sessionUsage = tree.usage;
+			if (tree.inclSubagents) row.inclSubagents = true;
+		}
 		const todos = observation.todos;
 		if (isRecord(todos) && typeof todos.done === "number" && typeof todos.open === "number")
 			row.todos = { done: todos.done, total: todos.done + todos.open };
-		if (typeof observation.subagentsRunning === "number") row.subagents = observation.subagentsRunning;
+		const active = live?.subagents ? activeSubagents(live.subagents) : observation.subagentsRunning;
+		if (typeof active === "number" && active > 0) row.subagents = active;
 		const tool = observation.activeTool;
 		if (isRecord(tool) && typeof tool.name === "string") row.activity = oneLine(`▸ ${tool.name}`);
 		else if (typeof observation.lastAssistant === "string" && observation.lastAssistant)
@@ -187,6 +234,7 @@ export function defaultBotPanelDeps(root: string = botsRoot()): BotPanelDeps {
 		automation: (pid, request) => requestAutomation(request, { pid }),
 		pendingApprovals: botId => pending(botId, { root }),
 		now: Date.now,
+		fillSubagentUsage,
 		readTaskFile: file =>
 			Bun.file(file)
 				.text()
@@ -271,11 +319,20 @@ export async function anyBots(root: string): Promise<boolean> {
 	}
 }
 
-async function observe(deps: BotPanelDeps, botId: BotId) {
+/** A live host's status and its subagents (usage filled from their session files where missing). */
+async function observe(deps: BotPanelDeps, botId: BotId): Promise<LiveHost & { host?: BotHost }> {
 	const host = await deps.host(botId);
-	const status = await ask(deps, host, { op: "status" });
+	if (!host) return {};
+	const [status, listed] = await Promise.all([
+		ask(deps, host, { op: "status" }),
+		ask(deps, host, { op: "subagents" }),
+	]);
 	const observation = isRecord(status) && isRecord(status.observation) ? status.observation : undefined;
-	return { host, observation };
+	const subagents =
+		isRecord(listed) && Array.isArray(listed.subagents)
+			? await deps.fillSubagentUsage(readSubagentRows(listed))
+			: undefined;
+	return { host, ...(observation ? { observation } : {}), ...(subagents ? { subagents } : {}) };
 }
 
 /** Every bot's panel row; `[]` without touching the store when no bot exists. */
@@ -292,7 +349,7 @@ export async function loadBotPanel(deps: BotPanelDeps): Promise<BotPanelRow[]> {
 					? undefined
 					: observe(deps, status.id).catch(() => undefined),
 			]);
-			const row = buildRow(status, events, live?.observation, approvals.length, byId.get(status.id)?.pausedReason);
+			const row = buildRow(status, events, live, approvals.length, byId.get(status.id)?.pausedReason);
 			return Object.assign(row, await runProgress(deps, byId.get(status.id), events));
 		}),
 	);
@@ -319,6 +376,7 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 			for (const task of phase.tasks)
 				if (isRecord(task))
 					todos.push({ content: oneLine(String(task.content ?? "")), status: String(task.status ?? "pending") });
+	const filled = new Map((live.subagents ?? []).map(row => [row.id, row]));
 	const subagents: BotSubagent[] = [];
 	const listed = isRecord(subagentsValue) && Array.isArray(subagentsValue.subagents) ? subagentsValue.subagents : [];
 	for (const s of listed)
@@ -328,11 +386,11 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 				status: String(s.status ?? "unknown"),
 				...(typeof s.agent === "string" ? { agent: s.agent } : {}),
 				...(typeof s.description === "string" ? { description: oneLine(s.description) } : {}),
-				...(typeof s.tokens === "number" ? { tokens: s.tokens } : {}),
-				...(typeof s.cost === "number" ? { cost: s.cost } : {}),
+				...(filled.get(s.id)?.tokens !== undefined ? { tokens: filled.get(s.id)?.tokens } : {}),
+				...(filled.get(s.id)?.cost !== undefined ? { cost: filled.get(s.id)?.cost } : {}),
 			});
 	const row = Object.assign(
-		buildRow(status, events, live.observation, approvals.length, bot?.pausedReason),
+		buildRow(status, events, live, approvals.length, bot?.pausedReason),
 		await runProgress(deps, bot, events),
 	);
 	return {

@@ -83,6 +83,13 @@ describe("durableBotRowText", () => {
 		]);
 	});
 
+	test("a session total without a run-start total is labelled session, never the run's", () => {
+		const usage = { input: 21_000_000, output: 0, cacheRead: 0, cacheWrite: 0, total: 21_000_000, cost: 7.58 };
+		expect(durableBotRowText(bot("auto", { state: "running", sessionUsage: usage }), NOW).meta).toEqual([
+			"21M tok $7.58 session",
+		]);
+	});
+
 	test("waiting, paused and failed states", () => {
 		expect(durableBotRowText(bot("w", { state: "waiting_approval", pendingApprovals: 2 }), NOW)).toEqual({
 			state: "waiting approval",
@@ -261,5 +268,14 @@ describe("durableBotDetailText", () => {
 		expect(text).toContain("Done:\nall clear");
 		expect(text).toContain("wake");
 		expect(text).not.toContain("Pending approvals");
+		expect(text).not.toContain("incl. subagents");
+		const withTree = stripEscapes(
+			durableBotDetailText(
+				loadThemeSync("dark"),
+				{ row: { ...running, inclSubagents: true }, events: [], todos: [], subagents: [], runs: [], approvals: [] },
+				NOW,
+			),
+		);
+		expect(withTree.split("\n")[1]).toContain("incl. subagents");
 	});
 });

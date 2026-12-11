@@ -90,7 +90,7 @@ export function durableBotDetailText(theme: Theme, detail: BotDetail, now: numbe
 	const lines = [
 		`${look.icon} ${theme.style("strong", durableBotLine(row.name))} ${look.state}${dim(text.meta.map(m => `${sep}${m}`).join(""))}`,
 		dim(
-			`${durableBotLine(row.id)}${sep}${row.totals.runs} runs${sep}${formatNumber(row.totals.total)} tok${sep}${formatCost(row.totals.cost)} total`,
+			`${durableBotLine(row.id)}${sep}${row.totals.runs} runs${sep}${formatNumber(row.totals.total)} tok${sep}${formatCost(row.totals.cost)} total${row.inclSubagents ? `${sep}incl. subagents` : ""}`,
 		),
 	];
 	if (text.activity) lines.push(heading("Activity"), text.activity);
