@@ -3,7 +3,7 @@
  * backstop, not a target. This module picks the cheapest capable model and lowest thinking level
  * for every role (as a settings overlay), and refuses subagents when little balance remains.
  */
-import { type Api, getSupportedEfforts, type Model } from "@oh-my-pi/pi-catalog";
+import { type Api, getBundledModels, getBundledProviders, getSupportedEfforts, type Model } from "@oh-my-pi/pi-catalog";
 import type { BudgetSnapshot } from "./visibility";
 import type { EnvelopePolicy, WorkflowEnvelope } from "./envelope-store";
 
@@ -68,4 +68,22 @@ export function subagentRefusal(
 			return `budget ${envelope.workflowId} has $${snapshot.remaining.toFixed(2)} left, below the $${floor.toFixed(2)} a subagent needs under the frugal policy`;
 	}
 	return undefined;
+}
+
+/** Every bundled chat model, for {@link pickFrugalModel} when no live registry is at hand. */
+export function bundledModels(): Model<Api>[] {
+	return getBundledProviders().flatMap(p => getBundledModels(p));
+}
+
+/**
+ * The frugal overlay as config.yml text (JSON is valid YAML) for `--config`, or undefined when the
+ * owner chose explicitly (`model` or any `modelRoles`) or no model qualifies.
+ */
+export function frugalConfigText(
+	models: readonly Model<Api>[],
+	opts: { policy?: EnvelopePolicy; prefer?: string; explicitModel?: boolean; explicitRoles?: boolean } = {},
+): string | undefined {
+	if ((opts.policy ?? "frugal") !== "frugal" || opts.explicitModel || opts.explicitRoles) return undefined;
+	const pick = pickFrugalModel(models, { prefer: opts.prefer });
+	return pick ? JSON.stringify(frugalOverlay(pick)) : undefined;
 }

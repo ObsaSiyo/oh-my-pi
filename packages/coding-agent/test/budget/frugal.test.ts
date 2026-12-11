@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Api, Model } from "@oh-my-pi/pi-catalog";
-import { pickFrugalModel, subagentRefusal } from "../../src/budget/frugal";
+import { frugalConfigText, pickFrugalModel, subagentRefusal } from "../../src/budget/frugal";
 import type { WorkflowEnvelope } from "../../src/budget/envelope-store";
 
 const m = (id: string, input: number, output: number, extra: Partial<Model<Api>> = {}) =>
@@ -23,5 +23,14 @@ describe("frugal selection", () => {
 		expect(subagentRefusal(env(), { ...snap, remaining: 5 }, 0)).toBeUndefined();
 		expect(subagentRefusal(env({ maxSubagents: 1 }), { ...snap, remaining: 5 }, 1)).toContain("at most 1 subagent");
 		expect(subagentRefusal(env({ policy: "standard" }), snap, 3)).toBeUndefined();
+	});
+	it("renders an overlay putting every role on the cheapest model, unless the owner chose", () => {
+		const models = [m("big", 15, 75), m("cheap", 1, 2)];
+		const cfg = JSON.parse(frugalConfigText(models)!) as { modelRoles: Record<string, string> };
+		expect(cfg.modelRoles.default).toBe("p/cheap");
+		expect(cfg.modelRoles.task).toBe("p/cheap");
+		expect(frugalConfigText(models, { explicitModel: true })).toBeUndefined();
+		expect(frugalConfigText(models, { explicitRoles: true })).toBeUndefined();
+		expect(frugalConfigText(models, { policy: "standard" })).toBeUndefined();
 	});
 });

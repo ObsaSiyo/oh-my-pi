@@ -15,6 +15,7 @@
  * clock and timers. Children survive a daemon re-exec through {@link Supervisor.detach}'s snapshot.
  */
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { isRecord, prompt, tryAcquireFileLock } from "@oh-my-pi/pi-utils";
@@ -25,6 +26,10 @@ import todoSteerPrompt from "../prompts/durable/todo-steer.md" with { type: "tex
 import unattendedTemplate from "../prompts/durable/unattended.md" with { type: "text" };
 import { defaultCollabDeps, defaultSurfaceDeps } from "./cli/surfaces";
 import { enqueueGoalResume } from "./goals";
+import { bundledModels, envelopePolicy, frugalConfigText } from "../budget/frugal";
+import { readEnvelope } from "../budget/envelope-store";
+import { cfgModelRoles } from "../config/model-settings";
+import { Settings } from "../config/settings";
 import { botPolicy, migrateBotEnvelopes } from "./cap";
 import { clearBotHost, writeBotHost } from "./hosts";
 import { readAdapterConfig, startHttpAdapter } from "./http-adapter";
@@ -169,6 +174,8 @@ export interface SupervisorDeps {
 	/** The bot's journal (newest last), to tell blocking subagents from background ones. */
 	readEvents?(botId: BotId): Promise<BotEvent[]>;
 	/** HEAD of the bot's workspace at run start (`run_start.head`), so surfaces count the run's commits. */
+	/** Path of a `--config` overlay putting the bot on the cheapest capable model (B8); absent: none. */
+	frugalConfig?(bot: BotRecord): Promise<string | undefined>;
 	headSha?(cwd: string): Promise<string | undefined>;
 	/** A batch of the run's journal was checked for stale todos (`steered`: the signal steered for). Tests. */
 	onTodoBatch?(botId: BotId, steered: CompletionSignal | undefined): void;
@@ -491,6 +498,10 @@ export class Supervisor {
 		const args = [...this.#deps.command.args, "--mode", "rpc"];
 		if (bot.sessionFile && !fresh) args.push("--session", bot.sessionFile);
 		if (bot.model) args.push("--model", bot.model);
+		else {
+			const config = await this.#deps.frugalConfig?.(bot);
+			if (config) args.push("--config", config);
+		}
 		if (bot.thinking) args.push("--thinking", bot.thinking);
 		args.push("--append-system-prompt", await this.#directive(bot, fresh));
 		return {
@@ -1013,6 +1024,20 @@ export function defaultSupervisorDeps(
 		journal: appendBotEvent,
 		memory: botId => memoryContext(botId, { root }),
 		readEvents: botId => readBotEvents(botId, { root, limit: 2000 }),
+		async frugalConfig(bot) {
+			const envelope = bot.workflowId ? await readEnvelope(bot.workflowId) : undefined;
+			const policy = envelope?.state === "known" ? envelopePolicy(envelope.envelope) : botPolicy(bot);
+			const settings = await Settings.current?.catch(() => undefined);
+			const text = frugalConfigText(bundledModels(), {
+				policy,
+				prefer: settings?.getModelRole("default")?.split("/")[0],
+				explicitRoles: settings !== undefined && Object.keys(cfgModelRoles.get(settings)).length > 0,
+			});
+			if (!text) return undefined;
+			const file = path.join(os.tmpdir(), `omp-frugal-${bot.id}.yml`);
+			await Bun.write(file, text);
+			return file;
+		},
 		headSha: async cwd => (await vcs.git(cwd)?.headSha()) ?? undefined,
 		automation: (pid, request) => requestAutomation(request, { pid }),
 		hosts: { set: (botId, host) => writeBotHost(botId, host, root), clear: botId => clearBotHost(botId, root) },

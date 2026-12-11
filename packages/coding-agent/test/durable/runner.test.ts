@@ -482,6 +482,24 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
+	it("passes the frugal --config overlay unless the bot names a model", async () => {
+		const h = harness("ok");
+		h.deps.frugalConfig = async () => "/tmp/frugal.yml";
+		h.bots.set("b1", bot("b1"));
+		h.bots.set("b2", bot("b2", { model: "p/explicit" }));
+		const sup = new Supervisor(h.deps);
+		wake(h, "b1", "r1");
+		wake(h, "b2", "r2");
+		await Promise.all((await sup.tick()).map(r => r.done));
+		const arg = (id: string) => h.spawned.find(s => s.env.OMP_BOT_ID === id)!.args;
+		expect(arg("b1")).toContain("--config");
+		expect(arg("b1")[arg("b1").indexOf("--config") + 1]).toBe("/tmp/frugal.yml");
+		expect(arg("b2")).not.toContain("--config");
+		expect(arg("b2")).toContain("p/explicit");
+		killAll(h);
+		await sup.stop("test");
+	});
+
 	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
 		const h = harness("ok");
 		h.deps.memory = async () => "## Memory\n- [note] prefers small PRs";

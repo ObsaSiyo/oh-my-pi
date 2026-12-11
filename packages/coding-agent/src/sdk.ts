@@ -487,6 +487,8 @@ import {
 	type SkillsSettings,
 } from "./extensibility/settings";
 import { cfgTtsr } from "./export/ttsr-settings";
+import { readEnvelope } from "./budget/envelope-store";
+import { bundledModels, envelopePolicy, frugalConfigText } from "./budget/frugal";
 import { cfgDisabledProviders, cfgEnabledModels, cfgModelRoles } from "./config/model-settings";
 import { cfgEditRecoverInlineEdits } from "./edit/settings";
 import { cfgGoalEnabled } from "./goals/settings";
@@ -2443,6 +2445,17 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		(await logger.time("sessionManager", async () =>
 			SessionManager.create(cwd, await SessionManager.getDefaultSessionDirAsync(cwd, agentDir)),
 		));
+	// B8: a session linked to a frugal envelope runs on the cheapest capable model unless the owner chose.
+	{
+		const linked = sessionManager.getWorkflowId?.() ?? process.env.OMP_BOT_WORKFLOW_ID;
+		if (linked && !hasExplicitModel && Object.keys(cfgModelRoles.get(settings)).length === 0) {
+			const read = await readEnvelope(linked);
+			if (read.state === "known" && envelopePolicy(read.envelope) === "frugal") {
+				const text = frugalConfigText(bundledModels(), { prefer: settings.getModelRole("default")?.split("/")[0] });
+				if (text) settings.overrideModelRoles((JSON.parse(text) as { modelRoles: Record<string, string> }).modelRoles);
+			}
+		}
+	}
 	// The process agent dir's journal is resolved on every write. A session
 	// rooted in another agent dir journals its idle recaps in that dir's
 	// history.db, so they never reach the default journal or its archive.
