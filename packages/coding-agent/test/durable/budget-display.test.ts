@@ -12,8 +12,22 @@ describe("budget display", () => {
 		} as unknown as StatusRow;
 		expect(formatStatusRow(row)).toContain("budget: $2.48 / $10.00");
 		const snap = {
+			source: "workflow",
 			workflowId: "w",
 			unit: "usd",
+			spent: 2.4804910000000002,
+			reserved: 0,
+			measured: 0,
+			estimated: 0,
+			unknown: 0,
+			partial: 0,
+			overrun: 0,
+			provenance: "provider-measured",
+			byChannel: {},
+			operations: [],
+			provenanceCounts: { measured: 0, estimated: 0, unknown: 0 },
+			warnings: [],
+			exclusions: [],
 			ceiling: 10,
 			remaining: 10 - 2.4804910000000002,
 			status: "active",

@@ -4,12 +4,15 @@
 
 ### Added
 
+- RPC `get_budget` gains per-channel/operation cost, warnings, exclusions and `remainingUncertain` in addition to its existing fields; it still returns `null` for unlinked sessions and keeps numeric `ceiling`/`remaining`
+
 - After the todo HUD auto-hides a finished plan, the status row shows `TODO n/n done · /todo expand` so the plan can be revealed
 - `omp automation` queues prompts and controls `/goal`, `/loop` and `/schedule` in a running interactive session through an owner-only local endpoint, turned on per session with `/bot on` or for every session with `automation.localEndpoint`; anything that starts model turns asks for confirmation at the host terminal. RPC gains `schedule_list`/`schedule_add`/`schedule_cancel` and `loop_start`/`loop_stop`/`loop_status`
 - `omp automation` observes the session: `events` (numbered, long-polled, `--follow`, survives restarts as `interrupted`), `subagents` and `subagent-log` (nested and finished, matching the Subagents panel), `jobs`, `todos`, `approvals`, `trace`, `logs`, plus `abort`, `cancel-subagent` and `job-cancel`; `--request-id` makes retries act once. RPC gains `get_todos` and `get_jobs`
 - Extension hooks: `subagent_start`/`subagent_progress`/`subagent_end`, `cost_warning`, `cost_cap_refused`, `request_admission` (can refuse a model request), `provider_frame`, `job_start`/`job_end`, `todos_changed`, `queue_update`, `schedule_added`/`schedule_due`/`schedule_dropped`, `loop_iteration`, `model_changed`, `thinking_level_changed`, `irc_message`, `dialog_opened`/`dialog_closed` and `automation_request` (can allow or deny `omp automation` requests)
 - Trace capture records request and response bodies of subagents on worker threads too
 - Workflow budgets: `/budget create|raise|close|show` sets an owner-approved spending envelope shared by a session, its subagents, scheduled prompts and loops; raising always needs a fresh approval. Admission refuses turns once the envelope is used up, unknown or the model price is unknown, and stops schedules and loops as `stopped` rather than completed. Spend is shown in the status line, `omp automation` status, RPC `get_budget` and endpoint ops `budget_show`/`budget_raise`. See `docs/budgets.md`
+- Cost accounting: every recorded charge names its price (model, catalog revision, rates) and provenance (`provider-measured`, `catalog-estimate` or `unknown`); unpriced models count as unknown, never $0. Charges are attributed per operation and channel (main, subagent, compaction, advisor, background, retry, scheduled, loop) and counted once. Sessions without a workflow budget record cost in `<config root>/costs/`, and `/budget show`, RPC `get_budget` and the status line show it. See `docs/budgets.md`
 - Bots (unattended automation) in `omp automation`: named agents with their own worktree, memory, versioned artifacts, wakes and approved routines (interval, cron, file, git push, webhook, message), run by a local supervisor (`omp automation serve`, `--daemon`, launchd `install`) that delivers wakes through the automation endpoint, with inbox items in `omp automation approvals`, budget pauses, takeover/handback, handoffs and groups, `agent://<bot>` over IRC, `bots`, `--bot <name>` on session actions (e.g. `events --follow --bot`), bot events in the automation journal, audit export and an opt-in token-scoped HTTP adapter on 127.0.0.1. See `docs/automation.md`
 - Durable bots section in the interactive TUI (state, run time, tokens, cost against the budget, todos, subagents, next wake, activity) with a per-bot detail from a click or `/bots <name>`; bot runs now record their tokens and cost, shown in `omp automation bots` and `bots --json`
 - `omp automation queue --steer` (endpoint `queue_prompt` with `mode: "steer"`) steers a running turn after the same confirmation as queue; the bot supervisor uses it to make a bot update a stale todo panel after a commit, ticked task card, subagent or job end, and the Durable bots row shows `cards 4/6 · 8 commits` with ⚠ when the todos lag
@@ -20,6 +23,11 @@
 - Built-in bot notifications: each open session shows a notice and row badge once per bot run end, budget pause or approval request, and messages the agent (`bots.notifyAgent`, default on); a persisted per-session cursor catches up after restart or resume, so `events --follow` watcher jobs are unnecessary
 - Durable bot rows get a sub-line tree (activity, warnings, todos, specs, ledgers, nested subagents, jobs, wakes, workspace, skills/model/context, watchers, approvals) with `$/hr` and budget-out time; `bot-create`/`bot-set --skills --spec`; endpoint `clients` op
 - `Ctrl+O` (`app.tools.expand`) also shows or folds the Durable bots and Subagents panels together (header line only when folded); their click expanders share the same state
+
+### Changed
+
+- Cost reports show the remaining amount as unknown when earlier charges are missing (sessions resumed from before cost recording) or unknown; aborted streams are settled with their reported usage as partial; charges that arrive after a budget stopped are counted while it stays stopped; reports list what they exclude (external commands, unmetered providers, charges outside omp)
+- A refused queued or scheduled prompt is reported with its lifecycle (`dropped`, or `failed` when sending a due scheduled prompt threw), never as completed or retried
 
 ## [19.4.11] - 2026-12-10
 

@@ -943,7 +943,11 @@ describe("BtwController inject", () => {
 		let reclaimed: boolean | undefined;
 		const prompt = vi.fn<InjectPrompt>(async text => {
 			// The session hands a dropped prompt to its drop handler, then rejects (`throwOnDrop`).
-			reclaimed = controller.reclaimDroppedPrompt({ text, reason: "Session cost cap reached" });
+			reclaimed = controller.reclaimDroppedPrompt({
+				text,
+				lifecycle: "dropped",
+				reason: "Session cost cap reached",
+			});
 			throw new Error("Prompt dropped before provider dispatch.");
 		});
 		const { ctx, controller } = await steer({ prompt });
@@ -956,7 +960,7 @@ describe("BtwController inject", () => {
 		expect(shown(ctx)).not.toContain(BTW_INJECTED_LABEL);
 		expect(controller.canInject()).toBe(true);
 		// Any other dropped prompt still goes back to the editor.
-		expect(controller.reclaimDroppedPrompt({ text: "a typed prompt" })).toBe(false);
+		expect(controller.reclaimDroppedPrompt({ text: "a typed prompt", lifecycle: "dropped" })).toBe(false);
 	});
 
 	it("keeps the mark when the send fails after reaching the transcript, so it is never sent twice", async () => {

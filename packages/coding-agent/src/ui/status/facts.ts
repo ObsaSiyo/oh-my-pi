@@ -10,7 +10,7 @@ import type { StatusLineSettings } from "../../modes/view-model/status-line/type
 import type { JobWidgetView } from "../../tools/details/job-widget";
 import type { LoopConditionConfig, LoopLimitRuntime } from "../../modes/view-model/status-line/loop";
 import type { PromptCacheStatus, SessionTreePosition } from "../../modes/view-model/status-line/host";
-import type { BudgetSnapshot } from "../../budget/visibility";
+import type { BudgetSnapshot, SessionCostSnapshot } from "../../budget/visibility";
 import type { AiuTotals } from "../../session/aiu-billing";
 import type { SessionSpend } from "../../session/session-entries";
 
@@ -195,7 +195,7 @@ export interface StatusFacts {
 	readonly awaitingAnswer?: boolean;
 	readonly treePosition?: SessionTreePosition;
 	/** The linked workflow's budget (`budget` segment); absent while unlinked. */
-	readonly budget?: BudgetSnapshot;
+	readonly budget?: BudgetSnapshot | SessionCostSnapshot;
 	readonly quota?: StatusQuota;
 	readonly promptCache?: PromptCacheStatus;
 	/** Extension statuses, ordered by key. */

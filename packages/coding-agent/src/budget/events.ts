@@ -8,11 +8,15 @@ export type BudgetEventKind =
 	| "budget_refused"
 	| "budget_revised"
 	/** A reservation a previous process left open; it stays reserved, its outcome is unknown. */
-	| "budget_interrupted";
+	| "budget_interrupted"
+	/** Assistant messages of a resumed session with no ledger row; `amount` is their count. Never back-filled. */
+	| "budget_historical_gap";
 
 export interface BudgetEvent {
 	kind: BudgetEventKind;
 	workflowId?: string;
+	/** Root session of a cost-ledger (unlinked) operation. */
+	sessionId?: string;
 	operationId?: string;
 	gate?: string;
 	reason?: string;

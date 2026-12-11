@@ -695,7 +695,7 @@
 			},
 			{
 				"name": "get_budget",
-				"doc": "The linked workflow budget; null while the session has no workflow link.",
+				"doc": "The linked workflow budget; null while the session has no workflow link. Non-breaking contract: `ceiling` and `remaining` stay numbers; later fields are additive.",
 				"params": null,
 				"result": "BudgetSnapshot",
 				"nullable": true,
@@ -3647,9 +3647,117 @@
 				"start"
 			]
 		},
+		"CostExclusion": {
+			"enum": [
+				"external-commands",
+				"unmetered-providers",
+				"charges-outside-omp"
+			],
+			"type": "string"
+		},
+		"CostWarning": {
+			"enum": [
+				"historical_gap",
+				"unknown_charges",
+				"partial_charges",
+				"overrun"
+			],
+			"type": "string"
+		},
+		"OperationChannel": {
+			"enum": [
+				"main",
+				"subagent",
+				"side:compaction",
+				"side:advisor",
+				"side:background",
+				"retry",
+				"scheduled",
+				"loop"
+			],
+			"type": "string"
+		},
+		"BudgetOperation": {
+			"type": "object",
+			"properties": {
+				"operationId": {
+					"type": "string"
+				},
+				"channel": {
+					"anyOf": [
+						{
+							"$ref": "#/$defs/OperationChannel"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"parentOperationId": {
+					"anyOf": [
+						{
+							"type": "string"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"amount": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					],
+					"description": "`null` while open, released or settled as unknown."
+				},
+				"state": {
+					"enum": [
+						"open",
+						"settled",
+						"unknown",
+						"released"
+					],
+					"type": "string"
+				}
+			},
+			"required": [
+				"operationId",
+				"channel",
+				"parentOperationId",
+				"amount",
+				"state"
+			]
+		},
+		"BudgetProvenanceCounts": {
+			"type": "object",
+			"properties": {
+				"measured": {
+					"type": "integer"
+				},
+				"estimated": {
+					"type": "integer"
+				},
+				"unknown": {
+					"type": "integer"
+				}
+			},
+			"required": [
+				"measured",
+				"estimated",
+				"unknown"
+			]
+		},
 		"BudgetSnapshot": {
 			"type": "object",
 			"properties": {
+				"source": {
+					"const": "workflow",
+					"description": "Always `workflow`; unlinked sessions report null."
+				},
 				"workflowId": {
 					"type": "string"
 				},
@@ -3708,8 +3816,49 @@
 					"type": "integer",
 					"description": "Operations settled without a measured or estimated amount."
 				},
+				"partial": {
+					"type": "integer",
+					"description": "Operations settled from an aborted or failed stream's reported usage."
+				},
+				"overrun": {
+					"type": "number",
+					"description": "Settled spend beyond the operations' reservations, late settlements included."
+				},
+				"spent": {
+					"type": "number",
+					"description": "Measured plus estimated settled spend; the sum of `byChannel`."
+				},
+				"byChannel": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {
+						"type": "number"
+					},
+					"description": "Settled spend by channel."
+				},
+				"operations": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/BudgetOperation"
+					}
+				},
+				"provenanceCounts": {
+					"$ref": "#/$defs/BudgetProvenanceCounts",
+					"description": "Settled operations by provenance."
+				},
+				"historicalGap": {
+					"type": "integer",
+					"description": "Assistant messages that predate the ledger: charges never recorded."
+				},
 				"remaining": {
-					"type": "number"
+					"type": "number",
+					"description": "Ceiling less reserved and spent; see `remainingUncertain`."
+				},
+				"warnings": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/CostWarning"
+					}
 				},
 				"provenance": {
 					"enum": [
@@ -3729,6 +3878,17 @@
 					"type": "string",
 					"description": "`stopped`: admission ended on cost."
 				},
+				"exclusions": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/CostExclusion"
+					},
+					"description": "Spend the totals never include."
+				},
+				"remainingUncertain": {
+					"type": "boolean",
+					"description": "`true` when a historical gap or unknown charges mean `remaining` may overstate the balance."
+				},
 				"stopReason": {
 					"type": "string"
 				},
@@ -3747,6 +3907,7 @@
 				}
 			},
 			"required": [
+				"source",
 				"workflowId",
 				"scope",
 				"unit",
@@ -3756,9 +3917,18 @@
 				"measured",
 				"estimated",
 				"unknown",
+				"partial",
+				"overrun",
+				"spent",
+				"byChannel",
+				"operations",
+				"provenanceCounts",
+				"historicalGap",
 				"remaining",
+				"warnings",
 				"provenance",
-				"status"
+				"status",
+				"exclusions"
 			],
 			"description": "The linked workflow budget, from its envelope and ledger."
 		},

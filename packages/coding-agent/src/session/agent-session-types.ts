@@ -569,6 +569,15 @@ export interface PromptOptions {
  *  setup), so it was never persisted to the session. A prompt carrying
  *  {@link PromptOptions.followUps} is also reported when its setup throws or the
  *  extension command it ran fails, so the follow-ups are never lost with it. */
+/**
+ * Lifecycle of a prompt that was not completed: `pending` (still held, e.g. a scheduled prompt waiting
+ * to be delivered), `dropped` (refused or aborted, not retried) or `failed` (an error stopped it).
+ */
+export type PromptLifecycle = "pending" | "dropped" | "failed";
+
+/** A {@link DroppedPrompt} has left the queue, so it is never `pending`. */
+export type DroppedPromptLifecycle = Exclude<PromptLifecycle, "pending">;
+
 export interface DroppedPrompt {
 	/** Original structured draft, when supplied. */
 	richText?: readonly RichTextPart[];
@@ -576,6 +585,11 @@ export interface DroppedPrompt {
 	text: string;
 	/** Image attachments submitted with the prompt. */
 	images?: ImageContent[];
+	/**
+	 * What happened to it; never completed, and never retried by the session: `dropped` when refused
+	 * (a cost cap or budget gate) or aborted before dispatch, `failed` when its setup or send threw.
+	 */
+	lifecycle: DroppedPromptLifecycle;
 	/** Why the session refused it (e.g. the cost cap), for hosts to show beside the restored text; absent for an abort. */
 	reason?: string;
 	/** {@link PromptOptions.followUps} that were never sent, in order. */

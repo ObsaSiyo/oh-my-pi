@@ -158,6 +158,8 @@ import {
 	evaluateAdmission,
 	reportAdmissionRefusal,
 } from "../budget/admission";
+import { emitBudgetEvent } from "../budget/events";
+import { withOperationChannel } from "../budget/operation";
 import { requestReservation, WorkflowGate } from "../budget/workflow-gate";
 import { planParallel } from "../auto-parallel/planner";
 import { classifyAutoPrewalk } from "../auto-prewalk/classifier";
@@ -396,6 +398,7 @@ import type {
 	ContextUsageBreakdown,
 	DequeuedMessage,
 	DroppedPrompt,
+	DroppedPromptLifecycle,
 	EphemeralTurnOptions,
 	EphemeralTurnResult,
 	FollowUpOptions,
@@ -1220,6 +1223,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/** Session-start policy, independent of the selected project memory backend. */
 	readonly memoryEnabled: boolean;
 	#costGate: CostGateApi;
+	/** Channel of the turn running now (`scheduled`, `loop`); `undefined`: the session's default. */
+	#turnChannel: "scheduled" | "loop" | undefined;
+	/** An automated turn admitted by {@link refuseAutomatedTurn}, claimed by the prompt that sends it. */
+	#pendingTurnChannel: { text: string; channel: "scheduled" | "loop" } | undefined;
 	/** False for a subagent, whose gate belongs to its session tree's root. */
 	readonly #ownsCostGate: boolean;
 	#costCapRefusal: CostCapRefusal | undefined;
@@ -3599,6 +3606,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			modelRegistry: this.#modelRegistry,
 			extensionRunner: this.#extensionRunner,
 			sideStreamFn: this.#sideStreamFn,
+			costGate: () => this.#costGate,
 			get requestHooks() {
 				return host.requestHooks;
 			},
@@ -4597,6 +4605,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#admittedSubmissionCount > 0;
 	}
 
+	/** Ledger channel of the turn running now when an automated turn started it (`scheduled`, `loop`). */
+	get operationChannel(): "scheduled" | "loop" | undefined {
+		return this.#turnChannel;
+	}
+
 	/** The session tree's cost gate; a root session's is replaced on `/new` and on a switch to another saved session. */
 	get costGate(): CostGateApi {
 		return this.#costGate;
@@ -4642,14 +4655,42 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return refusal;
 	}
 
-	/** A gate seeded with this session file's recorded spend, admitting against its workflow envelope. */
+	/**
+	 * A gate seeded with this session file's recorded spend, admitting against its workflow envelope;
+	 * unlinked, its operations go to this root session's cost ledger.
+	 */
 	#createCostGate(): WorkflowGate {
 		const gate = new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, (message, info) => {
 			this.emitNotice("warning", message, COST_GATE_NOTICE_SOURCE);
 			this.#emitCostWarning(info);
 		});
-		// Requests reserve against the workflow envelope while this session carries a workflow link.
-		return new WorkflowGate(gate, { workflowId: () => this.sessionManager.getWorkflowId() });
+		const sessionId = this.sessionManager.getSessionId();
+		const workflowGate = new WorkflowGate(gate, {
+			workflowId: () => this.sessionManager.getWorkflowId(),
+			rootSessionId: () => sessionId,
+		});
+		this.#reportHistoricalCostGap(workflowGate, sessionId);
+		return workflowGate;
+	}
+
+	/** A resumed session's assistant messages with no ledger row are reported as a gap, never back-filled. */
+	#reportHistoricalCostGap(gate: WorkflowGate, sessionId: string): void {
+		const timestamps: number[] = [];
+		for (const entry of this.sessionManager.getEntries()) {
+			if (entry.type === "message" && entry.message.role === "assistant") timestamps.push(entry.message.timestamp);
+		}
+		if (timestamps.length === 0) return;
+		gate.historicalGap(sessionId, timestamps).then(
+			count => {
+				if (count === 0) return;
+				emitBudgetEvent({
+					kind: "budget_historical_gap",
+					amount: count,
+					reason: `${count} assistant message(s) predate the cost ledger; their charges are unknown.`,
+				});
+			},
+			error => logger.warn("cost ledger gap check failed", { sessionId, error: String(error) }),
+		);
 	}
 
 	#emitCostWarning(info: CostWarningInfo): void {
@@ -5039,18 +5080,23 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/**
 	 * Admission for an automated turn (a due scheduled prompt, a loop replay). A refusal is reported
 	 * (`budget_refused`) and the prompt handed back through {@link setPromptDropped}; it is never
-	 * retried. Returns the refusal, or `undefined` to send.
+	 * retried. Returns the refusal, or `undefined` to send; an admitted `text`, sent next as a prompt,
+	 * runs its turn's requests under `channel`.
 	 */
 	async refuseAutomatedTurn(
 		text: string,
 		label: string,
+		channel: "scheduled" | "loop",
 		options?: { turnsRemaining?: number; deadlineAt?: number },
 	): Promise<AdmissionRefusal | undefined> {
 		const context = this.admissionContext(options);
 		const admission = await evaluateAdmission(context);
-		if (admission.ok) return undefined;
+		if (admission.ok) {
+			this.#pendingTurnChannel = { text, channel };
+			return undefined;
+		}
 		reportAdmissionRefusal(admission, context.workflowId);
-		this.#promptDropped?.({ text, reason: `${label} was not sent: ${admission.reason}` });
+		this.#promptDropped?.({ text, lifecycle: "dropped", reason: `${label} was not sent: ${admission.reason}` });
 		return admission;
 	}
 
@@ -5061,7 +5107,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	async #deliverScheduledPrompt(scheduled: ScheduledPrompt): Promise<ScheduledPromptDelivery> {
 		if (this.#isDisposed) return "busy";
 		if (this.isCompacting) return "busy";
-		if (await this.refuseAutomatedTurn(scheduled.text, `Scheduled prompt #${scheduled.id}`)) return "refused";
+		if (await this.refuseAutomatedTurn(scheduled.text, `Scheduled prompt #${scheduled.id}`, "scheduled"))
+			return "refused";
 		const admitted = Promise.withResolvers<void>();
 		let taken = false;
 		const run = this.prompt(scheduled.text, {
@@ -5078,9 +5125,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (error instanceof AgentBusyError) return "busy";
 			this.#promptDropped?.({
 				text: scheduled.text,
+				lifecycle: "failed",
 				reason: `Scheduled prompt #${scheduled.id} was not sent: ${toError(error).message}`,
 			});
-			return "refused";
+			return "failed";
 		}
 		if (taken) {
 			run.catch((error: unknown) =>
@@ -6864,7 +6912,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 								observation = this.#startTurnObservation(options.turnRecords ?? []);
 							}
 						: undefined;
-					const promise = this.#runAgentContinue(signal, request, coalescedSources, onStart);
+					// A retry continuation's requests are attributed to `retry`.
+					const promise =
+						options.source === "automatic-retry" || options.source === "manual-retry"
+							? withOperationChannel("retry", () =>
+									this.#runAgentContinue(signal, request, coalescedSources, onStart),
+								)
+							: this.#runAgentContinue(signal, request, coalescedSources, onStart);
 					const attempt: ActiveAgentContinue = {
 						schedulerToken: request.schedulerToken,
 						turnEnded: false,
@@ -10287,6 +10341,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * rejection.
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<boolean> {
+		// A prompt an automated-turn admission let through runs under its channel; any other runs as `main`.
+		const pending = this.#pendingTurnChannel;
+		this.#pendingTurnChannel = undefined;
+		this.#turnChannel = pending?.text === text ? pending.channel : undefined;
 		return this.#admitSubmission(() => this.#prompt(text, options));
 	}
 
@@ -10415,7 +10473,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		} catch (error) {
 			// Setup threw before the prompt went live: its follow-ups go back with it.
-			if (followUps?.held) this.#reportDroppedPrompt(text, options, followUps);
+			if (followUps?.held) this.#reportDroppedPrompt(text, options, followUps, undefined, "failed");
 			throw error;
 		} finally {
 			if (claimEpoch === this.#inFlightEpoch) {
@@ -10554,7 +10612,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					// Queued only now, so whatever the command sent runs before them. A failed
 					// command hands them back with itself instead of letting them run without it.
 					if (command === "ran") followUps?.release();
-					else if (followUps) this.#reportDroppedPrompt(typedText, options, followUps);
+					else if (followUps) this.#reportDroppedPrompt(typedText, options, followUps, undefined, "failed");
 					return false;
 				}
 
@@ -10783,7 +10841,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		} catch (error) {
 			turnError = error;
 			if (error instanceof AgentStartPolicyChangedError || error instanceof PromptPreflightError) {
-				this.#reportDroppedPrompt(typedText, options, followUps);
+				this.#reportDroppedPrompt(typedText, options, followUps, undefined, "failed");
 			}
 			throw error;
 		} finally {
@@ -12299,11 +12357,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options: Pick<PromptOptions, "images" | "richText" | "synthetic"> | undefined,
 		followUps: PromptFollowUps | undefined,
 		reason?: string,
+		lifecycle: DroppedPromptLifecycle = "dropped",
 	): void {
 		const unsent = followUps?.handBack() ?? [];
 		if (options?.synthetic) return;
 		this.#promptDropped?.({
 			text: this.#providerBoundary.obfuscateText(text) ?? text,
+			lifecycle,
 			...(options?.richText && { richText: options.richText }),
 			...(options?.images?.length && { images: options.images }),
 			...(reason !== undefined && { reason }),

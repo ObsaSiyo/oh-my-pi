@@ -1,0 +1,3 @@
+[test]
+# Every test process runs with a throwaway config root, so nothing a test does lands in the developer's ~/.omp.
+preload = ["./test/preload/isolate-config-root.ts"]

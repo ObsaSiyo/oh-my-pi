@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 it("shows the linked workflow's budget segment under the default status line", async () => {
-	vi.spyOn(visibility, "budgetSnapshot").mockResolvedValue({
+	vi.spyOn(visibility, "sessionBudgetSnapshot").mockResolvedValue({
 		workflowId: "wf-live",
 		scope: "workflow",
 		unit: "usd",
@@ -24,6 +24,16 @@ it("shows the linked workflow's budget segment under the default status line", a
 		remaining: 3.8,
 		provenance: "provider-measured",
 		status: "active",
+		partial: 0,
+		overrun: 0,
+		exclusions: [...visibility.COST_EXCLUSIONS],
+		source: "workflow",
+		spent: 1,
+		byChannel: { main: 1 },
+		operations: [],
+		provenanceCounts: { measured: 1, estimated: 0, unknown: 0 },
+		historicalGap: 0,
+		warnings: [],
 	});
 	const session = statusSession({ sessionManager: { getWorkflowId: () => "wf-live" } });
 	const line = statusLine(session);

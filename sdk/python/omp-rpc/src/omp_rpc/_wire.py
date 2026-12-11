@@ -135,6 +135,21 @@ _SLOW_MODE_SCOPE_VALUES: Final[frozenset[str]] = frozenset({"session", "global"}
 _decode_slow_mode_scope = cast("Decoder[SlowModeScope]", literal(_SLOW_MODE_SCOPE_VALUES))
 
 
+CostExclusion: TypeAlias = Literal["external-commands", "unmetered-providers", "charges-outside-omp"]
+_COST_EXCLUSION_VALUES: Final[frozenset[str]] = frozenset({"external-commands", "unmetered-providers", "charges-outside-omp"})
+_decode_cost_exclusion = cast("Decoder[CostExclusion]", literal(_COST_EXCLUSION_VALUES))
+
+
+CostWarning: TypeAlias = Literal["historical_gap", "unknown_charges", "partial_charges", "overrun"]
+_COST_WARNING_VALUES: Final[frozenset[str]] = frozenset({"historical_gap", "unknown_charges", "partial_charges", "overrun"})
+_decode_cost_warning = cast("Decoder[CostWarning]", literal(_COST_WARNING_VALUES))
+
+
+OperationChannel: TypeAlias = Literal["main", "subagent", "side:compaction", "side:advisor", "side:background", "retry", "scheduled", "loop"]
+_OPERATION_CHANNEL_VALUES: Final[frozenset[str]] = frozenset({"main", "subagent", "side:compaction", "side:advisor", "side:background", "retry", "scheduled", "loop"})
+_decode_operation_channel = cast("Decoder[OperationChannel]", literal(_OPERATION_CHANNEL_VALUES))
+
+
 BtwStatus: TypeAlias = Literal["running", "complete", "cancelled", "error", "interrupted"]
 """Side-question turn lifecycle; `interrupted` marks a turn whose process died while it ran."""
 _BTW_STATUS_VALUES: Final[frozenset[str]] = frozenset({"running", "complete", "cancelled", "error", "interrupted"})
@@ -956,8 +971,27 @@ class BudgetPeriod:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class BudgetOperation:
+    operation_id: str
+    channel: OperationChannel | None
+    parent_operation_id: str | None
+    amount: float | None
+    """`null` while open, released or settled as unknown."""
+    state: Literal["open", "settled", "unknown", "released"]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class BudgetProvenanceCounts:
+    measured: int
+    estimated: int
+    unknown: int
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class BudgetSnapshot:
     """The linked workflow budget, from its envelope and ledger."""
+    source: Literal["workflow"] = "workflow"
+    """Always `workflow`; unlinked sessions report null."""
     workflow_id: str
     scope: Literal["session", "workflow", "child-group"] | None
     unit: Literal["usd", "tokens"] | None
@@ -968,10 +1002,29 @@ class BudgetSnapshot:
     estimated: float
     unknown: int
     """Operations settled without a measured or estimated amount."""
+    partial: int
+    """Operations settled from an aborted or failed stream's reported usage."""
+    overrun: float
+    """Settled spend beyond the operations' reservations, late settlements included."""
+    spent: float
+    """Measured plus estimated settled spend; the sum of `byChannel`."""
+    by_channel: dict[str, float]
+    """Settled spend by channel."""
+    operations: tuple[BudgetOperation, ...]
+    provenance_counts: BudgetProvenanceCounts
+    """Settled operations by provenance."""
+    historical_gap: int
+    """Assistant messages that predate the ledger: charges never recorded."""
     remaining: float
+    """Ceiling less reserved and spent; see `remainingUncertain`."""
+    warnings: tuple[CostWarning, ...]
     provenance: Literal["provider-measured", "estimate", "unknown"]
     status: Literal["active", "stopped", "closed", "unknown"]
     """`stopped`: admission ended on cost."""
+    exclusions: tuple[CostExclusion, ...]
+    """Spend the totals never include."""
+    remaining_uncertain: bool | None = None
+    """`true` when a historical gap or unknown charges mean `remaining` may overstate the balance."""
     stop_reason: str | None = None
     policy: Literal["frugal", "standard"] | None = None
     max_live_calls: int | None = None
@@ -2609,8 +2662,29 @@ def parse_budget_period(value: object, path: str = "BudgetPeriod") -> BudgetPeri
     )
 
 
+def parse_budget_operation(value: object, path: str = "BudgetOperation") -> BudgetOperation:
+    payload = expect_object(value, path)
+    return BudgetOperation(
+        operation_id=required(payload, "operationId", decode_str, path),
+        channel=required(payload, "channel", nullable(_decode_operation_channel), path),
+        parent_operation_id=required(payload, "parentOperationId", nullable(decode_str), path),
+        amount=required(payload, "amount", nullable(decode_float), path),
+        state=required(payload, "state", cast('Decoder[Literal["open", "settled", "unknown", "released"]]', literal(frozenset({"open", "settled", "unknown", "released"}))), path),
+    )
+
+
+def parse_budget_provenance_counts(value: object, path: str = "BudgetProvenanceCounts") -> BudgetProvenanceCounts:
+    payload = expect_object(value, path)
+    return BudgetProvenanceCounts(
+        measured=required(payload, "measured", decode_int, path),
+        estimated=required(payload, "estimated", decode_int, path),
+        unknown=required(payload, "unknown", decode_int, path),
+    )
+
+
 def parse_budget_snapshot(value: object, path: str = "BudgetSnapshot") -> BudgetSnapshot:
     payload = expect_object(value, path)
+    required(payload, "source", cast('Decoder[Literal["workflow"]]', literal(frozenset({"workflow"}))), path)
     return BudgetSnapshot(
         workflow_id=required(payload, "workflowId", decode_str, path),
         scope=required(payload, "scope", nullable(cast('Decoder[Literal["session", "workflow", "child-group"]]', literal(frozenset({"session", "workflow", "child-group"})))), path),
@@ -2621,9 +2695,19 @@ def parse_budget_snapshot(value: object, path: str = "BudgetSnapshot") -> Budget
         measured=required(payload, "measured", decode_float, path),
         estimated=required(payload, "estimated", decode_float, path),
         unknown=required(payload, "unknown", decode_int, path),
+        partial=required(payload, "partial", decode_int, path),
+        overrun=required(payload, "overrun", decode_float, path),
+        spent=required(payload, "spent", decode_float, path),
+        by_channel=required(payload, "byChannel", record(decode_float), path),
+        operations=required(payload, "operations", array(parse_budget_operation), path),
+        provenance_counts=required(payload, "provenanceCounts", parse_budget_provenance_counts, path),
+        historical_gap=required(payload, "historicalGap", decode_int, path),
         remaining=required(payload, "remaining", decode_float, path),
+        warnings=required(payload, "warnings", array(_decode_cost_warning), path),
         provenance=required(payload, "provenance", cast('Decoder[Literal["provider-measured", "estimate", "unknown"]]', literal(frozenset({"provider-measured", "estimate", "unknown"}))), path),
         status=required(payload, "status", cast('Decoder[Literal["active", "stopped", "closed", "unknown"]]', literal(frozenset({"active", "stopped", "closed", "unknown"}))), path),
+        exclusions=required(payload, "exclusions", array(_decode_cost_exclusion), path),
+        remaining_uncertain=optional(payload, "remainingUncertain", decode_bool, path),
         stop_reason=optional(payload, "stopReason", decode_str, path),
         policy=optional(payload, "policy", cast('Decoder[Literal["frugal", "standard"]]', literal(frozenset({"frugal", "standard"}))), path),
         max_live_calls=optional(payload, "maxLiveCalls", decode_int, path),
@@ -4244,7 +4328,7 @@ class WireClient:
         return parse_session_stats(self._command("get_session_stats", params), "get_session_stats")
 
     def get_budget(self) -> BudgetSnapshot | None:
-        """The linked workflow budget; null while the session has no workflow link."""
+        """The linked workflow budget; null while the session has no workflow link. Non-breaking contract: `ceiling` and `remaining` stay numbers; later fields are additive."""
         params: dict[str, object] = {}
         data = self._command("get_budget", params)
         return None if data is None else parse_budget_snapshot(data, "get_budget")
@@ -4708,7 +4792,9 @@ __all__ = [
     "BtwHistoryTurn",
     "BtwRecordEvent",
     "BtwStatus",
+    "BudgetOperation",
     "BudgetPeriod",
+    "BudgetProvenanceCounts",
     "BudgetSnapshot",
     "CacheWarmingEndEvent",
     "CacheWarmingMethod",
@@ -4727,6 +4813,8 @@ __all__ = [
     "ConfiguredThinkingLevel",
     "ConfirmUiRequest",
     "ContextUsage",
+    "CostExclusion",
+    "CostWarning",
     "CustomMessage",
     "DeveloperMessage",
     "DictationEndEvent",
@@ -4797,6 +4885,7 @@ __all__ = [
     "NotifyUiRequest",
     "OpenSessionResult",
     "OpenUrlUiRequest",
+    "OperationChannel",
     "ParentIrc",
     "PromoteQueuedMessageResult",
     "PromptAck",
@@ -4929,7 +5018,9 @@ __all__ = [
     "parse_btw_history_record",
     "parse_btw_history_turn",
     "parse_btw_record_event",
+    "parse_budget_operation",
     "parse_budget_period",
+    "parse_budget_provenance_counts",
     "parse_budget_snapshot",
     "parse_cache_warming_end_event",
     "parse_cache_warming_start_event",

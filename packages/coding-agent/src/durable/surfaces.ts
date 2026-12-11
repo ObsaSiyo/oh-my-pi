@@ -24,7 +24,13 @@ export interface StatusRow {
 	name: string;
 	state: BotState;
 	nextWakeAt?: number;
-	budget?: { workflowId: string; unit: string | null; ceiling: number; remaining: number; status: string };
+	budget?: {
+		workflowId: string;
+		unit: string | null;
+		ceiling: number;
+		remaining: number;
+		status: string;
+	};
 	lastResult?: { ts: number; data: Record<string, unknown> };
 	/** Cumulative tokens and cost of the bot's runs in the scanned journal. */
 	usage: BotUsageTotals;

@@ -772,8 +772,31 @@ export interface BudgetPeriod {
 	end?: string;
 }
 
+export type CostExclusion = "external-commands" | "unmetered-providers" | "charges-outside-omp";
+
+export type CostWarning = "historical_gap" | "unknown_charges" | "partial_charges" | "overrun";
+
+export type OperationChannel = "main" | "subagent" | "side:compaction" | "side:advisor" | "side:background" | "retry" | "scheduled" | "loop";
+
+export interface BudgetOperation {
+	operationId: string;
+	channel: OperationChannel | null;
+	parentOperationId: string | null;
+	/** `null` while open, released or settled as unknown. */
+	amount: number | null;
+	state: "open" | "settled" | "unknown" | "released";
+}
+
+export interface BudgetProvenanceCounts {
+	measured: number;
+	estimated: number;
+	unknown: number;
+}
+
 /** The linked workflow budget, from its envelope and ledger. */
 export interface BudgetSnapshot {
+	/** Always `workflow`; unlinked sessions report null. */
+	source: "workflow";
 	workflowId: string;
 	scope: "session" | "workflow" | "child-group" | null;
 	unit: "usd" | "tokens" | null;
@@ -784,10 +807,29 @@ export interface BudgetSnapshot {
 	estimated: number;
 	/** Operations settled without a measured or estimated amount. */
 	unknown: number;
+	/** Operations settled from an aborted or failed stream's reported usage. */
+	partial: number;
+	/** Settled spend beyond the operations' reservations, late settlements included. */
+	overrun: number;
+	/** Measured plus estimated settled spend; the sum of `byChannel`. */
+	spent: number;
+	/** Settled spend by channel. */
+	byChannel: Record<string, number>;
+	operations: BudgetOperation[];
+	/** Settled operations by provenance. */
+	provenanceCounts: BudgetProvenanceCounts;
+	/** Assistant messages that predate the ledger: charges never recorded. */
+	historicalGap: number;
+	/** Ceiling less reserved and spent; see `remainingUncertain`. */
 	remaining: number;
+	warnings: CostWarning[];
 	provenance: "provider-measured" | "estimate" | "unknown";
 	/** `stopped`: admission ended on cost. */
 	status: "active" | "stopped" | "closed" | "unknown";
+	/** Spend the totals never include. */
+	exclusions: CostExclusion[];
+	/** `true` when a historical gap or unknown charges mean `remaining` may overstate the balance. */
+	remainingUncertain?: boolean;
 	stopReason?: string;
 	policy?: "frugal" | "standard";
 	maxLiveCalls?: number;

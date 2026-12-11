@@ -179,6 +179,8 @@ export interface ToolSession {
 	[DSM_REFERENCES]?: DsmReferenceOwner;
 	/** Cost gate of the session tree, forwarded to subagents. */
 	costGate?: CostGateApi;
+	/** Latest ledger operation of this session's own turns: the parent operation of subagents it spawns now. */
+	currentOperationId?(): string | undefined;
 	/** This session's extension runner and spend, for `request_admission`/`provider_frame` on tool-side model requests. */
 	readonly requestHooks?: RequestHooks;
 	/** Additional workspace directories beyond cwd (multi-root), forwarded to subagents. */

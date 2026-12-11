@@ -151,7 +151,7 @@ export function createSkillDescriptionCompressor(
 			try {
 				response = await sendThroughGate(
 					gate,
-					{ model, context, options: { maxTokens: 1024 } },
+					{ model, context, options: { maxTokens: 1024 }, tag: { channel: "side:background" } },
 					() =>
 						instrumentedCompleteSimple(
 							model,

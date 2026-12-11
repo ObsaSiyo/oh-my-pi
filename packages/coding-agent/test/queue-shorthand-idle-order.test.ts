@@ -198,7 +198,7 @@ describe("queue shorthand on an idle session with a transcript (#10802)", () => 
 		await submitList(list(first));
 		expect(requestedPrompts(mock)).toEqual([]);
 		expect(session.getQueuedMessages().followUp).toEqual([]);
-		expect(dropped).toEqual([{ text: first, followUps: FOLLOW_UPS }]);
+		expect(dropped).toEqual([{ text: first, lifecycle: "failed", followUps: FOLLOW_UPS }]);
 		if (!skill) expect(showError).toHaveBeenCalledWith(expect.stringContaining("No API key found"));
 	});
 
@@ -220,7 +220,7 @@ describe("queue shorthand on an idle session with a transcript (#10802)", () => 
 		if (escape) expect(restored).toEqual([]);
 		expect(requestedPrompts(mock)).toEqual([]);
 		expect(session.getQueuedMessages().followUp).toEqual([]);
-		expect(dropped).toEqual([{ text: "ITEM ONE", followUps: FOLLOW_UPS }]);
+		expect(dropped).toEqual([{ text: "ITEM ONE", lifecycle: "dropped", followUps: FOLLOW_UPS }]);
 	});
 
 	it("keeps the follow-ups from a run that starts while the first item is in setup", async () => {
@@ -257,7 +257,7 @@ describe("queue shorthand on an idle session with a transcript (#10802)", () => 
 			await submitList(list("/note hi"));
 			expect(queuedDuringCommand).toEqual([]);
 			expect(requestedPrompts(mock)).toEqual(throws ? [] : FOLLOW_UPS);
-			expect(dropped).toEqual(throws ? [{ text: "/note hi", followUps: FOLLOW_UPS }] : []);
+			expect(dropped).toEqual(throws ? [{ text: "/note hi", lifecycle: "failed", followUps: FOLLOW_UPS }] : []);
 		},
 	);
 
@@ -269,7 +269,7 @@ describe("queue shorthand on an idle session with a transcript (#10802)", () => 
 		await submitList("=>\n1. ITEM ONE\n2. /note hi\n3. ITEM THREE");
 
 		expect(requestedPrompts(mock)).toEqual([]);
-		expect(dropped).toEqual([{ text: "ITEM ONE", followUps: ["/note hi", "ITEM THREE"] }]);
+		expect(dropped).toEqual([{ text: "ITEM ONE", lifecycle: "failed", followUps: ["/note hi", "ITEM THREE"] }]);
 		expect(showError).toHaveBeenCalledWith(expect.stringContaining('"/note"'));
 	});
 });

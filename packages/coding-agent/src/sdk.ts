@@ -62,6 +62,7 @@ import {
 import { AsyncJobManager, type AsyncJobManagerApi } from "./async";
 import { AutoLearnController, buildAutoLearnInstructions } from "./autolearn/controller";
 import { createAutoresearchExtension } from "./autoresearch";
+import { inOperationChannel } from "./budget/operation";
 import { loadCapability, reset as resetCapabilities } from "./capability";
 import {
 	MAIN_AGENT_RULE_NAME,
@@ -1071,6 +1072,8 @@ export interface CreateAgentSessionOptions {
 	expectedAgentRef?: AgentRef | null;
 	/** Parent task ID prefix for nested artifact naming (e.g., "Extensions") */
 	parentTaskPrefix?: string;
+	/** Ledger operation of the parent turn that spawned this subagent; its operations record it as their parent. */
+	parentOperationId?: string;
 	/** Parent's async jobs and delivery sinks; child sessions never resolve a process-global manager. */
 	asyncJobManager?: AsyncJobManagerApi;
 	/**
@@ -2836,6 +2839,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 	// session owns one that follows its session file. Read it per request, so a request
 	// lands on the gate of the session file it was sent for.
 	const currentCostGate = (): CostGateApi | undefined => session?.costGate ?? options.costGate;
+	/** The latest non-side ledger operation this session sent: the parent of subagents it spawns. */
+	let currentOperationId: string | undefined;
 	const enableLsp = options.enableLsp ?? !restrictToolNames;
 	const lspReadOnly = options.lspReadOnly ?? restrictToolNames;
 	// Every root owns its jobs and delivery sinks, even when another root is live.
@@ -2964,6 +2969,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			get costGate() {
 				return currentCostGate();
 			},
+			currentOperationId: () => currentOperationId,
 			get requestHooks(): RequestHooks | undefined {
 				const runner = session?.extensionRunner;
 				return runner
@@ -5504,6 +5510,17 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						disableServerSideFallback: options.disableServerSideFallback,
 					}),
 					currentCostGate,
+					// Subagents (spawned with a parent task prefix) attribute their turns to `subagent`, under
+					// the parent operation that spawned them; scheduled and loop turns carry their own channel.
+					() => ({
+						sessionId: sessionManager.getSessionId(),
+						channel: session?.operationChannel ?? (options.parentTaskPrefix ? "subagent" : "main"),
+						...(options.parentOperationId !== undefined ? { parentOperationId: options.parentOperationId } : {}),
+					}),
+					// The latest turn operation is the one a subagent spawned now descends from.
+					(operationId, tag) => {
+						if (!tag.channel.startsWith("side:")) currentOperationId = operationId;
+					},
 				),
 			),
 			() => blobBroker.current,
@@ -6173,7 +6190,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// Side requests (compaction, handoff, ephemeral side turns) and advisors run
 			// `request_admission` per attempt, tagged with their purpose.
 			sideStreamFn: withRequestHooks(settingsAwareStreamFn, requestHooks, "side"),
-			advisorStreamFn: withRequestHooks(settingsAwareStreamFn, requestHooks, "advisor"),
+			advisorStreamFn: inOperationChannel(
+				"side:advisor",
+				withRequestHooks(settingsAwareStreamFn, requestHooks, "advisor"),
+			),
 			convertToLlm: convertToLlmFinal,
 			rebuildSystemPrompt,
 			systemPromptSources,

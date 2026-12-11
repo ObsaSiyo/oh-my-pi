@@ -182,6 +182,7 @@ describe("exhausted envelope stops automated turns", () => {
 		expect(dropped).toEqual([
 			{
 				text: "nightly report",
+				lifecycle: "dropped",
 				reason: expect.stringContaining("workflow-envelope: envelope wf-admission is exhausted"),
 			},
 		]);
@@ -203,7 +204,7 @@ describe("exhausted envelope stops automated turns", () => {
 		expect(submitted).toEqual([]);
 		expect(status).toHaveBeenCalledWith(expect.stringContaining("Loop stopped, not completed: workflow-envelope:"));
 		expect(dropped).toEqual([
-			{ text: "check progress", reason: expect.stringContaining("Loop replay was not sent") },
+			{ text: "check progress", lifecycle: "dropped", reason: expect.stringContaining("Loop replay was not sent") },
 		]);
 		expect(events).toEqual([expect.objectContaining({ kind: "budget_refused", gate: "workflow-envelope" })]);
 		mode.onInputCallback?.({ text: "", cancelled: true, started: false });
@@ -224,7 +225,7 @@ describe("automated-turn pre-check uses the gate's reservation", () => {
 		});
 		const context = session.admissionContext();
 		expect(context.reservation?.tokens).toBeGreaterThan(100);
-		const refusal = await session.refuseAutomatedTurn("next", "Loop replay");
+		const refusal = await session.refuseAutomatedTurn("next", "Loop replay", "loop");
 		expect(refusal).toMatchObject({
 			gate: "workflow-envelope",
 			reason: expect.stringContaining("exceeds the admissible"),

@@ -132,7 +132,7 @@ export async function completeSideRequest(
 		const sentOptions = options.prepareStreamOptions?.(streamOptions, model.provider) ?? streamOptions;
 		const response = await sendThroughGate(
 			costGate,
-			{ model, context, options: sentOptions },
+			{ model, context, options: sentOptions, tag: { channel: "side:background", sessionId } },
 			() =>
 				instrumentedCompleteSimple(model, context, sentOptions, {
 					telemetry: resolveTelemetry(options.telemetry?.(), sessionId),

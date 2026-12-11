@@ -354,7 +354,7 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	{ name: "get_session_stats", doc: "Session statistics.", result: "SessionStats" },
 	{
 		name: "get_budget",
-		doc: "The linked workflow budget; null while the session has no workflow link.",
+		doc: "The linked workflow budget; null while the session has no workflow link. Non-breaking contract: `ceiling` and `remaining` stay numbers; later fields are additive.",
 		result: "BudgetSnapshot",
 		nullable: true,
 	},

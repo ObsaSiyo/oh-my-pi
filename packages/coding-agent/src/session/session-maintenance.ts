@@ -89,6 +89,8 @@ import { StencilCredential } from "../stencil/credential";
 import * as snapcompact from "@oh-my-pi/snapcompact";
 import * as fs from "node:fs/promises";
 import { writeArtifact } from "./artifacts";
+import { withOperationChannel } from "../budget/operation";
+import { type CostGateApi, measuredUsage } from "./cost-gate";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { PromptCacheStatus } from "../modes/view-model/status-line/host";
 import type { ModelRegistry } from "../config/model-registry";
@@ -556,6 +558,8 @@ export interface SessionMaintenanceHost {
 	/** Extension request hooks for summary requests sent outside {@link sideStreamFn}. */
 	requestHooks?: RequestHooks;
 	sideStreamFn: StreamFn;
+	/** The session tree's cost gate; compaction sent outside {@link sideStreamFn} is metered on it. */
+	costGate(): CostGateApi | undefined;
 	providerSessionState: Map<string, ProviderSessionState>;
 	/** Codex-only request preference from the live session setting. */
 	preferWebsockets(model: Model): boolean | undefined;
@@ -4631,6 +4635,17 @@ export class SessionMaintenance {
 	}
 
 	/**
+	 * Meters a compaction request sent outside the gated side stream (auto-compaction, remote
+	 * compaction) as one `side:compaction` ledger operation. Never admitted, so never refused.
+	 */
+	#meterCompaction(model: Model, message: AssistantMessage): void {
+		this.#host.costGate()?.recordOperation?.(model, measuredUsage(message), {
+			channel: "side:compaction",
+			sessionId: this.#host.sessionId(),
+		});
+	}
+
+	/**
 	 * History conversion for a summary request to `candidate`. A summary carries history as text, so when the
 	 * candidate or the session's model cannot see images, each summarized image is described first and its
 	 * description stands in for it.
@@ -4682,36 +4697,41 @@ export class SessionMaintenance {
 
 			try {
 				const convertToLlm = await this.#summaryConvertToLlm(preparation, candidate, signal);
-				return await compact(
-					this.#host.obfuscatePreparationForProvider(preparation),
-					candidate,
-					this.#host.modelRegistry.resolver(candidate, this.#host.sessionId()),
-					this.#host.obfuscateTextForProvider(customInstructions),
-					signal,
-					{
-						...options,
-						...this.#sessionSummaryOptions(candidate, convertToLlm, telemetry),
-						onPayload: this.#host.extensionRunner?.hasHandlers("before_provider_request")
-							? (payload, model, signal) =>
-									this.#host.extensionRunner?.emitBeforeProviderRequest(payload, model, signal)
-							: undefined,
-						// Route every summarization HTTP request through the
-						// session's side-stream transport so the provider
-						// concurrency cap (e.g. providers.ollama-cloud.maxConcurrency)
-						// brackets compaction the same way it brackets the live
-						// agent turn — without this, multiple ollama-cloud
-						// subagents auto/manually compacting issued uncapped
-						// summary requests in parallel (chatgpt-codex review on
-						// #3751).
-						completeImpl: async (requestModel, requestContext, requestOptions) => {
-							const stream = await this.#host.sideStreamFn(requestModel, requestContext, requestOptions);
-							const message = await stream.result();
-							// One call per provider attempt, so a retried or failed one is billed too.
-							journal?.(message);
-							return message;
+				return await withOperationChannel("side:compaction", () =>
+					compact(
+						this.#host.obfuscatePreparationForProvider(preparation),
+						candidate,
+						this.#host.modelRegistry.resolver(candidate, this.#host.sessionId()),
+						this.#host.obfuscateTextForProvider(customInstructions),
+						signal,
+						{
+							...options,
+							...this.#sessionSummaryOptions(candidate, convertToLlm, telemetry),
+							onPayload: this.#host.extensionRunner?.hasHandlers("before_provider_request")
+								? (payload, model, signal) =>
+										this.#host.extensionRunner?.emitBeforeProviderRequest(payload, model, signal)
+								: undefined,
+							// Route every summarization HTTP request through the
+							// session's side-stream transport so the provider
+							// concurrency cap (e.g. providers.ollama-cloud.maxConcurrency)
+							// brackets compaction the same way it brackets the live
+							// agent turn — without this, multiple ollama-cloud
+							// subagents auto/manually compacting issued uncapped
+							// summary requests in parallel (chatgpt-codex review on
+							// #3751).
+							completeImpl: async (requestModel, requestContext, requestOptions) => {
+								const stream = await this.#host.sideStreamFn(requestModel, requestContext, requestOptions);
+								const message = await stream.result();
+								// One call per provider attempt, so a retried or failed one is billed too.
+								journal?.(message);
+								return message;
+							},
+							onRemoteUsage: message => {
+								journal?.(message);
+								this.#meterCompaction(candidate, message);
+							},
 						},
-						onRemoteUsage: journal,
-					},
+					),
 				);
 			} catch (error) {
 				const id = AIError.classify(error instanceof NativeCompactionError ? error.cause : error, candidate.api);
@@ -7278,38 +7298,45 @@ export class SessionMaintenance {
 								: false;
 						try {
 							const convertToLlm = await this.#summaryConvertToLlm(preparation, candidate, autoCompactionSignal);
-							compactResult = await compact(
-								this.#host.obfuscatePreparationForProvider(preparation),
-								candidate,
-								this.#host.modelRegistry.resolver(candidate, this.#host.sessionId()),
-								undefined,
-								autoCompactionSignal,
-								{
-									promptOverride: this.#host.obfuscateTextForProvider(compactionPrep.hookPrompt),
-									extraContext: compactionPrep.hookContext,
-									loadExtraContext: compactionPrep.loadMemoryContext,
-									remoteSystemPrompt: this.#host.agent.state.systemPrompt,
-									...this.#sessionSummaryOptions(candidate, convertToLlm, telemetry),
-									initiatorOverride: "agent",
-									codexCompaction,
-									// On the final soft fallback, split summaries recover independently: a failed
-									// prefix does not repeat a successful history request. Other fallbacks and
-									// errors deferred by the inner policy remain owned by this outer loop.
-									oneshotRetry: summaryRetry,
-									// The default transport, wrapped so every provider attempt is journaled.
-									completeImpl: async (requestModel, requestContext, requestOptions) => {
-										const message = await hookRequest(
-											this.#host.requestHooks,
-											"compaction",
-											requestModel,
-											requestOptions,
-											options => completeSimple(requestModel, requestContext, options),
-										);
-										journal?.(message);
-										return message;
+							const summaryPreparation = this.#host.obfuscatePreparationForProvider(preparation);
+							compactResult = await withOperationChannel("side:compaction", () =>
+								compact(
+									summaryPreparation,
+									candidate,
+									this.#host.modelRegistry.resolver(candidate, this.#host.sessionId()),
+									undefined,
+									autoCompactionSignal,
+									{
+										promptOverride: this.#host.obfuscateTextForProvider(compactionPrep.hookPrompt),
+										extraContext: compactionPrep.hookContext,
+										loadExtraContext: compactionPrep.loadMemoryContext,
+										remoteSystemPrompt: this.#host.agent.state.systemPrompt,
+										...this.#sessionSummaryOptions(candidate, convertToLlm, telemetry),
+										initiatorOverride: "agent",
+										codexCompaction,
+										// On the final soft fallback, split summaries recover independently: a failed
+										// prefix does not repeat a successful history request. Other fallbacks and
+										// errors deferred by the inner policy remain owned by this outer loop.
+										oneshotRetry: summaryRetry,
+										// The default transport, wrapped so every provider attempt is journaled.
+										completeImpl: async (requestModel, requestContext, requestOptions) => {
+											const message = await hookRequest(
+												this.#host.requestHooks,
+												"compaction",
+												requestModel,
+												requestOptions,
+												options => completeSimple(requestModel, requestContext, options),
+											);
+											journal?.(message);
+											this.#meterCompaction(requestModel, message);
+											return message;
+										},
+										onRemoteUsage: message => {
+											journal?.(message);
+											this.#meterCompaction(candidate, message);
+										},
 									},
-									onRemoteUsage: journal,
-								},
+								),
 							);
 							break;
 						} catch (error) {

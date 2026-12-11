@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { BudgetLedger } from "@oh-my-pi/pi-coding-agent/budget/ledger";
+import { priceIdentity } from "@oh-my-pi/pi-coding-agent/budget/price-identity";
 import { type WorkflowEnvelope, writeEnvelope } from "@oh-my-pi/pi-coding-agent/budget/envelope-store";
 import {
 	requestReservation,
@@ -72,6 +73,40 @@ describe("WorkflowGate", () => {
 		expect(balance.remaining).toBeCloseTo(0.1);
 	});
 
+	it("lets two concurrent requests overshoot the reactive session cap but refuses a third new one", async () => {
+		await writeEnvelope(envelope(1), dir);
+		const settings = Settings.isolated({ "session.maxCost": 0.5 });
+		const g = new WorkflowGate(new CostGate(settings, 0, () => {}), { workflowId: () => WORKFLOW, dir, headroom: 0 });
+		const priced = model({ input: 0, output: 50, cacheRead: 0, cacheWrite: 0 });
+		const options = { maxTokens: 8_000 };
+		const preflight = await g.preflightEstimate(priced, { messages: [] }, options);
+		expect(preflight).toMatchObject({ concurrent: 0, fits: true });
+		// Both pass the reactive cap (nothing spent yet) and reserve 0.4 each against the envelope.
+		g.admit();
+		const first = await g.admitRequest(priced, { messages: [] }, options);
+		g.admit();
+		const second = await g.admitRequest(priced, { messages: [] }, options);
+		expect(first && second).toBeDefined();
+		// The preflight of a third counts both open reservations.
+		const third = await g.preflightEstimate(priced, { messages: [] }, options);
+		expect(third?.concurrent).toBeCloseTo(0.8);
+		expect(third?.total).toBeCloseTo(1.2);
+		expect(third?.fits).toBe(false);
+		// In flight, both finish past the reactive 0.5 cap: it cannot preempt them.
+		g.record(0.35);
+		g.record(0.35);
+		expect(g.spent).toBeGreaterThan(0.5);
+		const error = await g.admitRequest(priced, { messages: [] }, options).then(
+			() => undefined,
+			(e: unknown) => e,
+		);
+		if (!(error instanceof CostCapError)) throw new Error("expected a CostCapError refusal");
+		expect(error.refusal.gate).toBe(WORKFLOW_ENVELOPE_GATE);
+		expect(error.refusal.message).toContain("reserved by concurrent operations");
+		// The reactive cap refuses new work too, unchanged.
+		expect(g.check()?.cap).toBe(0.5);
+	});
+
 	it("refuses an unknown model price under the hard policy, naming the gate", async () => {
 		await writeEnvelope(envelope(10), dir);
 		const unpriced = model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -94,13 +129,18 @@ describe("WorkflowGate", () => {
 		expect((await g.reserve("fits", { usd: 0.9 })).admitted).toBe(true);
 	});
 
-	it("settles a reservation with provider-measured usage and records the overrun unclipped", async () => {
+	it("settles a reservation with catalog-priced usage and records the overrun unclipped", async () => {
 		await writeEnvelope(envelope(10), dir);
 		const g = gate();
 		expect((await g.reserve("op", { usd: 1 })).admitted).toBe(true);
-		await g.settle(WORKFLOW, "op", { usd: 3, tokens: 10 });
+		await g.settle(
+			WORKFLOW,
+			"op",
+			{ usd: 3, tokens: 10 },
+			priceIdentity(model({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0 })),
+		);
 		const settled = (await new BudgetLedger(WORKFLOW, dir).entries()).filter(e => e.kind === "settle");
-		expect(settled).toEqual([expect.objectContaining({ amount: 3, provenance: "provider-measured", overrun: 2 })]);
+		expect(settled).toEqual([expect.objectContaining({ amount: 3, provenance: "catalog-estimate", overrun: 2 })]);
 	});
 
 	it("refuses a direct-admit request once the envelope is used up, without sending it", async () => {
@@ -116,7 +156,7 @@ describe("WorkflowGate", () => {
 		let sent = false;
 		const error = await sendThroughGate(
 			gate(),
-			{ model: priced, context: { messages: [] }, options: { maxTokens: 10 } },
+			{ model: priced, context: { messages: [] }, options: { maxTokens: 10 }, tag: { channel: "side:background" } },
 			async () => {
 				sent = true;
 				return { usage: { cost: { total: 0 }, totalTokens: 0 } } as never;

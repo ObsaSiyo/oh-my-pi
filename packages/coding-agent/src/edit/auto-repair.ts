@@ -403,7 +403,12 @@ export async function attemptEditAutoRepair(options: {
 				const context = { messages: [{ role: "user" as const, content: builtPrompt, timestamp: Date.now() }] };
 				const attempt = await sendThroughGate(
 					session.costGate,
-					{ model, context, options: { maxTokens: COMPLETION_MAX_TOKENS } },
+					{
+						model,
+						context,
+						options: { maxTokens: COMPLETION_MAX_TOKENS },
+						tag: { channel: "side:background", sessionId },
+					},
 					() =>
 						hookRequest(
 							session.requestHooks,

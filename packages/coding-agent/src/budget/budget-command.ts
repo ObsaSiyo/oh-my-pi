@@ -16,7 +16,7 @@ import {
 	showEnvelope,
 } from "./decisions";
 import type { BudgetUnit, EnvelopePolicy } from "./envelope-store";
-import { budgetSnapshot, describeBudgetSnapshot } from "./visibility";
+import { describeBudgetSnapshot, sessionBudgetSnapshot } from "./visibility";
 
 export const BUDGET_USAGE =
 	"Usage: /budget create <ceiling> [usd|tokens] [--policy frugal|standard] [--max-calls n] [--max-subagents n] | raise <ceiling> | close | show";
@@ -48,7 +48,7 @@ const CONFIRM_TIMEOUT_MS = 120_000;
 
 export interface BudgetCommandHost {
 	approvals: ApprovalRegistry;
-	sessionManager: Pick<SessionManager, "getWorkflowId" | "linkWorkflow" | "getSessionId">;
+	sessionManager: Pick<SessionManager, "getWorkflowId" | "linkWorkflow" | "getSessionId" | "getEntries">;
 	confirm(title: string, message: string, signal: AbortSignal): Promise<boolean>;
 	showStatus(message: string): void;
 	showError(message: string): void;
@@ -73,8 +73,10 @@ export async function runBudgetCommand(host: BudgetCommandHost, args: string): P
 	try {
 		switch (action) {
 			case "show": {
-				if (!linked) return host.showStatus("No workflow budget is linked to this session");
-				return host.showStatus(describeBudgetSnapshot(await budgetSnapshot(linked)));
+				const snapshot = await sessionBudgetSnapshot(host.sessionManager);
+				if (!snapshot)
+					return host.showStatus("No workflow budget is linked and no cost is recorded for this session");
+				return host.showStatus(describeBudgetSnapshot(snapshot));
 			}
 			case "create": {
 				const ceiling = Number(rest[0]);

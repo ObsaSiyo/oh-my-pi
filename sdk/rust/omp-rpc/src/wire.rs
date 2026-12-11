@@ -3529,9 +3529,113 @@ pub struct BudgetPeriod {
 	pub end: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CostExclusion {
+	#[serde(rename = "external-commands")]
+	ExternalCommands,
+	#[serde(rename = "unmetered-providers")]
+	UnmeteredProviders,
+	#[serde(rename = "charges-outside-omp")]
+	ChargesOutsideOmp,
+}
+
+impl CostExclusion {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ExternalCommands => "external-commands",
+			Self::UnmeteredProviders => "unmetered-providers",
+			Self::ChargesOutsideOmp => "charges-outside-omp",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CostWarning {
+	#[serde(rename = "historical_gap")]
+	HistoricalGap,
+	#[serde(rename = "unknown_charges")]
+	UnknownCharges,
+	#[serde(rename = "partial_charges")]
+	PartialCharges,
+	#[serde(rename = "overrun")]
+	Overrun,
+}
+
+impl CostWarning {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::HistoricalGap => "historical_gap",
+			Self::UnknownCharges => "unknown_charges",
+			Self::PartialCharges => "partial_charges",
+			Self::Overrun => "overrun",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OperationChannel {
+	#[serde(rename = "main")]
+	Main,
+	#[serde(rename = "subagent")]
+	Subagent,
+	#[serde(rename = "side:compaction")]
+	SideCompaction,
+	#[serde(rename = "side:advisor")]
+	SideAdvisor,
+	#[serde(rename = "side:background")]
+	SideBackground,
+	#[serde(rename = "retry")]
+	Retry,
+	#[serde(rename = "scheduled")]
+	Scheduled,
+	#[serde(rename = "loop")]
+	Loop,
+}
+
+impl OperationChannel {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Main => "main",
+			Self::Subagent => "subagent",
+			Self::SideCompaction => "side:compaction",
+			Self::SideAdvisor => "side:advisor",
+			Self::SideBackground => "side:background",
+			Self::Retry => "retry",
+			Self::Scheduled => "scheduled",
+			Self::Loop => "loop",
+		}
+	}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetOperation {
+	#[serde(rename = "operationId")]
+	pub operation_id: String,
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub channel: Option<OperationChannel>,
+	#[serde(rename = "parentOperationId", deserialize_with = "Deserialize::deserialize")]
+	pub parent_operation_id: Option<String>,
+	/// `null` while open, released or settled as unknown.
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub amount: Option<f64>,
+	pub state: BudgetOperationState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetProvenanceCounts {
+	pub measured: i64,
+	pub estimated: i64,
+	pub unknown: i64,
+}
+
 /// The linked workflow budget, from its envelope and ledger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetSnapshot {
+	/// Always `workflow`; unlinked sessions report null.
+	pub source: LitWorkflow,
 	#[serde(rename = "workflowId")]
 	pub workflow_id: String,
 	#[serde(deserialize_with = "Deserialize::deserialize")]
@@ -3546,10 +3650,33 @@ pub struct BudgetSnapshot {
 	pub estimated: f64,
 	/// Operations settled without a measured or estimated amount.
 	pub unknown: i64,
+	/// Operations settled from an aborted or failed stream's reported usage.
+	pub partial: i64,
+	/// Settled spend beyond the operations' reservations, late settlements included.
+	pub overrun: f64,
+	/// Measured plus estimated settled spend; the sum of `byChannel`.
+	pub spent: f64,
+	/// Settled spend by channel.
+	#[serde(rename = "byChannel")]
+	pub by_channel: BTreeMap<String, f64>,
+	pub operations: Vec<BudgetOperation>,
+	/// Settled operations by provenance.
+	#[serde(rename = "provenanceCounts")]
+	pub provenance_counts: BudgetProvenanceCounts,
+	/// Assistant messages that predate the ledger: charges never recorded.
+	#[serde(rename = "historicalGap")]
+	pub historical_gap: i64,
+	/// Ceiling less reserved and spent; see `remainingUncertain`.
 	pub remaining: f64,
+	pub warnings: Vec<CostWarning>,
 	pub provenance: BudgetSnapshotProvenance,
 	/// `stopped`: admission ended on cost.
 	pub status: BudgetSnapshotStatus,
+	/// Spend the totals never include.
+	pub exclusions: Vec<CostExclusion>,
+	/// `true` when a historical gap or unknown charges mean `remaining` may overstate the balance.
+	#[serde(rename = "remainingUncertain", default, skip_serializing_if = "Option::is_none")]
+	pub remaining_uncertain: Option<bool>,
 	#[serde(rename = "stopReason", default, skip_serializing_if = "Option::is_none")]
 	pub stop_reason: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6493,6 +6620,51 @@ impl JobInfoStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BudgetOperationState {
+	#[serde(rename = "open")]
+	Open,
+	#[serde(rename = "settled")]
+	Settled,
+	#[serde(rename = "unknown")]
+	Unknown,
+	#[serde(rename = "released")]
+	Released,
+}
+
+impl BudgetOperationState {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Open => "open",
+			Self::Settled => "settled",
+			Self::Unknown => "unknown",
+			Self::Released => "released",
+		}
+	}
+}
+
+/// The constant `"workflow"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct LitWorkflow;
+
+impl Serialize for LitWorkflow {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		serializer.serialize_str("workflow")
+	}
+}
+
+impl<'de> Deserialize<'de> for LitWorkflow {
+	fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let value = Value::deserialize(deserializer)?;
+		if value.as_str() == Some("workflow") {
+			Ok(Self)
+		} else {
+			Err(D::Error::custom(format!("expected \"workflow\", got {value}")))
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BudgetSnapshotScope {
 	#[serde(rename = "session")]
 	Session,
@@ -7891,7 +8063,7 @@ impl Command for GetSessionStatsCommand {
 	}
 }
 
-/// The linked workflow budget; null while the session has no workflow link.
+/// The linked workflow budget; null while the session has no workflow link. Non-breaking contract: `ceiling` and `remaining` stay numbers; later fields are additive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GetBudgetCommand {}
 

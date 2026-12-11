@@ -758,6 +758,7 @@ function buildExecutorOptions(
 	return {
 		cwd: session.cwd,
 		costGate: session.costGate,
+		parentOperationId: session.currentOperationId?.(),
 		requestHooks: session.requestHooks,
 		additionalDirectories: session.additionalDirectories,
 		getApiKey: session.getApiKey,

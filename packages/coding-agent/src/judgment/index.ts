@@ -673,11 +673,17 @@ export class ChainJudge implements Judge {
 			// Outside the candidate's failure handling: a refusal ends the judgment.
 			this.#deps.costGate?.admit();
 			await admitHookedRequest(this.#deps.requestHooks, "judgment", candidate.model, signal);
-			const admission = await admitDirectRequest(this.#deps.costGate, candidate.model, {
-				messages: [
-					{ role: "user", content: JSON.stringify({ ...request, images: undefined }), timestamp: Date.now() },
-				],
-			});
+			const admission = await admitDirectRequest(
+				this.#deps.costGate,
+				candidate.model,
+				{
+					messages: [
+						{ role: "user", content: JSON.stringify({ ...request, images: undefined }), timestamp: Date.now() },
+					],
+				},
+				undefined,
+				{ channel: "side:background" },
+			);
 			// Charged attempts this candidate reports; its reservation settles with their sum.
 			const charged: { usage?: MeasuredUsage } = {};
 			const kind = kindOf(candidate);
