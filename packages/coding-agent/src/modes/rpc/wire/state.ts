@@ -343,6 +343,7 @@ export const stateDefs = {
 			"Calls whose billing frame never arrived; positive makes `nano` a lower bound.",
 		),
 	},
+	ScheduledPromptInfo: { id: "number", text: "string", dueAt: doc("number", "Epoch milliseconds.") },
 	SessionStats: {
 		"sessionFile?": "string",
 		sessionId: "string",
@@ -466,4 +467,15 @@ export const stateDefs = {
 		{ "agentInvoked?": "boolean" },
 		"`agentInvoked: false` means the prompt completed locally and no `prompt_result` follows.",
 	),
+	LoopLimitStatus: doc(
+		{
+			kind: "'iterations' | 'duration'",
+			"initial?": "number.integer",
+			"remaining?": "number.integer",
+			"durationMs?": "number",
+			"deadlineMs?": "number",
+		},
+		"Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms).",
+	),
+	LoopStatus: { active: "boolean", "prompt?": "string", "limit?": "LoopLimitStatus" },
 } satisfies WireDefs;

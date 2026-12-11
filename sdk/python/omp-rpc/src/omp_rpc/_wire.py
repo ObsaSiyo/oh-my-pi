@@ -930,6 +930,14 @@ class SessionAiu:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class ScheduledPromptInfo:
+    id: float
+    text: str
+    due_at: float
+    """Epoch milliseconds."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionStats:
     session_id: str
     user_messages: int
@@ -1099,6 +1107,23 @@ class HandoffResult:
 class PromptAck:
     """`agentInvoked: false` means the prompt completed locally and no `prompt_result` follows."""
     agent_invoked: bool | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class LoopLimitStatus:
+    """Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms)."""
+    kind: Literal["iterations", "duration"]
+    initial: int | None = None
+    remaining: int | None = None
+    duration_ms: float | None = None
+    deadline_ms: float | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class LoopStatus:
+    active: bool
+    prompt: str | None = None
+    limit: LoopLimitStatus | None = None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -1859,6 +1884,11 @@ class GetSessionLeaseResult:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class ScheduleListResult:
+    prompts: tuple[ScheduledPromptInfo, ...]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class LogoutResult:
     remaining_source: str | None = None
     sign_out_error: str | None = None
@@ -2475,6 +2505,15 @@ def parse_session_aiu(value: object, path: str = "SessionAiu") -> SessionAiu:
     )
 
 
+def parse_scheduled_prompt_info(value: object, path: str = "ScheduledPromptInfo") -> ScheduledPromptInfo:
+    payload = expect_object(value, path)
+    return ScheduledPromptInfo(
+        id=required(payload, "id", decode_float, path),
+        text=required(payload, "text", decode_str, path),
+        due_at=required(payload, "dueAt", decode_float, path),
+    )
+
+
 def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
     payload = expect_object(value, path)
     return SessionStats(
@@ -2659,6 +2698,26 @@ def parse_prompt_ack(value: object, path: str = "PromptAck") -> PromptAck:
     payload = expect_object(value, path)
     return PromptAck(
         agent_invoked=optional(payload, "agentInvoked", decode_bool, path),
+    )
+
+
+def parse_loop_limit_status(value: object, path: str = "LoopLimitStatus") -> LoopLimitStatus:
+    payload = expect_object(value, path)
+    return LoopLimitStatus(
+        kind=required(payload, "kind", cast('Decoder[Literal["iterations", "duration"]]', literal(frozenset({"iterations", "duration"}))), path),
+        initial=optional(payload, "initial", decode_int, path),
+        remaining=optional(payload, "remaining", decode_int, path),
+        duration_ms=optional(payload, "durationMs", decode_float, path),
+        deadline_ms=optional(payload, "deadlineMs", decode_float, path),
+    )
+
+
+def parse_loop_status(value: object, path: str = "LoopStatus") -> LoopStatus:
+    payload = expect_object(value, path)
+    return LoopStatus(
+        active=required(payload, "active", decode_bool, path),
+        prompt=optional(payload, "prompt", decode_str, path),
+        limit=optional(payload, "limit", parse_loop_limit_status, path),
     )
 
 
@@ -3512,6 +3571,13 @@ def parse_get_session_lease_result(value: object, path: str = "GetSessionLeaseRe
     )
 
 
+def parse_schedule_list_result(value: object, path: str = "ScheduleListResult") -> ScheduleListResult:
+    payload = expect_object(value, path)
+    return ScheduleListResult(
+        prompts=required(payload, "prompts", array(parse_scheduled_prompt_info), path),
+    )
+
+
 def parse_logout_result(value: object, path: str = "LogoutResult") -> LogoutResult:
     payload = expect_object(value, path)
     return LogoutResult(
@@ -3682,6 +3748,26 @@ class WireClient:
         params: dict[str, object] = {}
         params["message"] = message
         return parse_promote_queued_message_result(self._command("promote_queued_message", params), "promote_queued_message")
+
+    def loop_start(self, prompt: str, *, iterations: int | None = None, duration_ms: float | None = None) -> None:
+        """Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`."""
+        params: dict[str, object] = {}
+        params["prompt"] = prompt
+        if iterations is not None:
+            params["iterations"] = iterations
+        if duration_ms is not None:
+            params["durationMs"] = duration_ms
+        self._command("loop_start", params)
+
+    def loop_stop(self) -> None:
+        """Stop the active loop; the running turn continues but is not replayed."""
+        params: dict[str, object] = {}
+        self._command("loop_stop", params)
+
+    def loop_status(self) -> LoopStatus:
+        """Report the active loop, if any."""
+        params: dict[str, object] = {}
+        return parse_loop_status(self._command("loop_status", params), "loop_status")
 
     def abort(self) -> None:
         """Abort the current run."""
@@ -3982,6 +4068,24 @@ class WireClient:
         params: dict[str, object] = {}
         params["sessionIds"] = list(session_ids)
         return parse_get_session_lease_result(self._command("get_session_lease", params), "get_session_lease")
+
+    def schedule_list(self) -> ScheduleListResult:
+        """Prompts scheduled to be sent later in this session."""
+        params: dict[str, object] = {}
+        return parse_schedule_list_result(self._command("schedule_list", params), "schedule_list")
+
+    def schedule_add(self, prompt: str, when: str) -> ScheduledPromptInfo:
+        """Schedule a prompt; `when` is a duration (2h30m), a clock time (14:05) or `reset`."""
+        params: dict[str, object] = {}
+        params["prompt"] = prompt
+        params["when"] = when
+        return parse_scheduled_prompt_info(self._command("schedule_add", params), "schedule_add")
+
+    def schedule_cancel(self, schedule_id: float) -> None:
+        """Cancel a scheduled prompt by id."""
+        params: dict[str, object] = {}
+        params["scheduleId"] = schedule_id
+        self._command("schedule_cancel", params)
 
     def export_html(self, output_path: str | Path | None = None) -> Path:
         """Export the session as HTML; returns the written path."""
@@ -4474,6 +4578,8 @@ __all__ = [
     "LogoutAccountConnection",
     "LogoutAccountLink",
     "LogoutResult",
+    "LoopLimitStatus",
+    "LoopStatus",
     "ManualCompactionEndEvent",
     "ManualCompactionStartEvent",
     "MessageContent",
@@ -4517,6 +4623,8 @@ __all__ = [
     "RpcAgentEvent",
     "RpcFrameErrorEvent",
     "RpcNotification",
+    "ScheduleListResult",
+    "ScheduledPromptInfo",
     "SelectOptionDetail",
     "SelectUiRequest",
     "SessionAiu",
@@ -4673,6 +4781,8 @@ __all__ = [
     "parse_logout_account_connection",
     "parse_logout_account_link",
     "parse_logout_result",
+    "parse_loop_limit_status",
+    "parse_loop_status",
     "parse_manual_compaction_end_event",
     "parse_manual_compaction_start_event",
     "parse_message_end_event",
@@ -4710,6 +4820,8 @@ __all__ = [
     "parse_retry_fallback_succeeded_event",
     "parse_rpc_agent_event",
     "parse_rpc_frame_error_event",
+    "parse_schedule_list_result",
+    "parse_scheduled_prompt_info",
     "parse_select_option_detail",
     "parse_select_ui_request",
     "parse_session_aiu",

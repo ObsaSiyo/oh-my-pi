@@ -35,6 +35,7 @@ import type { LogoutAccount } from "../view-model/overlays/logout-account-select
 import type { LivePhase } from "../view-model/apps/live-visualizer";
 import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
+import type { LoopLimitRuntime } from "../view-model/status-line/loop";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 
@@ -58,6 +59,9 @@ export type RpcCommand =
 	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
 	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
 	| { id?: string; type: "promote_queued_message"; message: string }
+	| { id?: string; type: "loop_start"; prompt: string; iterations?: number; durationMs?: number }
+	| { id?: string; type: "loop_stop" }
+	| { id?: string; type: "loop_status" }
 	| { id?: string; type: "abort" }
 	| { id?: string; type: "abort_and_prompt"; message: string; images?: ImageContent[] }
 	| { id?: string; type: "abort_and_restore_queue" }
@@ -149,6 +153,9 @@ export type RpcCommand =
 	// Session
 	| { id?: string; type: "get_session_stats" }
 	| { id?: string; type: "get_session_lease"; sessionIds: string[] }
+	| { id?: string; type: "schedule_list" }
+	| { id?: string; type: "schedule_add"; prompt: string; when: string }
+	| { id?: string; type: "schedule_cancel"; scheduleId: number }
 	| { id?: string; type: "export_html"; outputPath?: string }
 	| {
 			id?: string;
@@ -269,6 +276,13 @@ export interface RpcAvailableCommandsUpdateFrame {
 }
 
 /** How a prompt's work ended, as reported by its {@link RpcPromptResultFrame}. */
+/** `loop_status` result; `limit` mirrors the loop budget runtime. */
+export interface RpcLoopStatus {
+	active: boolean;
+	prompt?: string;
+	limit?: LoopLimitRuntime;
+}
+
 export type RpcPromptStatus = "completed" | "aborted" | "error";
 
 /**
@@ -485,6 +499,9 @@ export type RpcResponse =
 			data: RpcRemoveQueuedMessageResult;
 	  }
 	| { id?: string; type: "response"; command: "promote_queued_message"; success: true; data: { promoted: boolean } }
+	| { id?: string; type: "response"; command: "loop_start"; success: true }
+	| { id?: string; type: "response"; command: "loop_stop"; success: true }
+	| { id?: string; type: "response"; command: "loop_status"; success: true; data: RpcLoopStatus }
 	| { id?: string; type: "response"; command: "abort"; success: true }
 	| { id?: string; type: "response"; command: "abort_and_prompt"; success: true }
 	| {
@@ -643,6 +660,21 @@ export type RpcResponse =
 	// Session
 	| { id?: string; type: "response"; command: "get_session_stats"; success: true; data: SessionStats }
 	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
+	| {
+			id?: string;
+			type: "response";
+			command: "schedule_list";
+			success: true;
+			data: { prompts: { id: number; text: string; dueAt: number }[] };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "schedule_add";
+			success: true;
+			data: { id: number; text: string; dueAt: number };
+	  }
+	| { id?: string; type: "response"; command: "schedule_cancel"; success: true }
 	| { id?: string; type: "response"; command: "export_html"; success: true; data: { path: string } }
 	| { id?: string; type: "response"; command: "switch_session"; success: true; data: { cancelled: boolean } }
 	| { id?: string; type: "response"; command: "branch"; success: true; data: { text: string; cancelled: boolean } }

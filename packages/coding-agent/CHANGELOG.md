@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `omp automation` reads and controls `/loop` and `/schedule` in a running interactive session through an owner-only local endpoint, enabled by `automation.localEndpoint`; loop and schedule starts ask for confirmation at the host terminal
+
 ## [19.4.11] - 2026-12-10
 
 ### Breaking Changes

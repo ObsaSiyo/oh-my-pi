@@ -76,6 +76,39 @@
 				"clientOmit": []
 			},
 			{
+				"name": "loop_start",
+				"doc": "Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.",
+				"params": "LoopStartParams",
+				"result": null,
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": "prompt_result",
+				"clientOmit": []
+			},
+			{
+				"name": "loop_stop",
+				"doc": "Stop the active loop; the running turn continues but is not replayed.",
+				"params": null,
+				"result": null,
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "loop_status",
+				"doc": "Report the active loop, if any.",
+				"params": null,
+				"result": "LoopStatus",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "abort",
 				"doc": "Abort the current run.",
 				"params": null,
@@ -621,6 +654,39 @@
 				"doc": "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
 				"params": "GetSessionLeaseParams",
 				"result": "GetSessionLeaseResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "schedule_list",
+				"doc": "Prompts scheduled to be sent later in this session.",
+				"params": null,
+				"result": "ScheduleListResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "schedule_add",
+				"doc": "Schedule a prompt; `when` is a duration (2h30m), a clock time (14:05) or `reset`.",
+				"params": "ScheduleAddParams",
+				"result": "ScheduledPromptInfo",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "schedule_cancel",
+				"doc": "Cancel a scheduled prompt by id.",
+				"params": "ScheduleCancelParams",
+				"result": null,
 				"nullable": false,
 				"unwrap": null,
 				"timeoutMs": null,
@@ -3442,6 +3508,26 @@
 				"unknownCalls"
 			]
 		},
+		"ScheduledPromptInfo": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "number"
+				},
+				"text": {
+					"type": "string"
+				},
+				"dueAt": {
+					"type": "number",
+					"description": "Epoch milliseconds."
+				}
+			},
+			"required": [
+				"id",
+				"text",
+				"dueAt"
+			]
+		},
 		"SessionStats": {
 			"type": "object",
 			"properties": {
@@ -3965,6 +4051,51 @@
 				}
 			},
 			"description": "`agentInvoked: false` means the prompt completed locally and no `prompt_result` follows."
+		},
+		"LoopLimitStatus": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"enum": [
+						"iterations",
+						"duration"
+					],
+					"type": "string"
+				},
+				"initial": {
+					"type": "integer"
+				},
+				"remaining": {
+					"type": "integer"
+				},
+				"durationMs": {
+					"type": "number"
+				},
+				"deadlineMs": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"kind"
+			],
+			"description": "Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms)."
+		},
+		"LoopStatus": {
+			"type": "object",
+			"properties": {
+				"active": {
+					"type": "boolean"
+				},
+				"prompt": {
+					"type": "string"
+				},
+				"limit": {
+					"$ref": "#/$defs/LoopLimitStatus"
+				}
+			},
+			"required": [
+				"active"
+			]
 		},
 		"AutoCompactionReason": {
 			"enum": [
@@ -6675,6 +6806,23 @@
 				"message"
 			]
 		},
+		"LoopStartParams": {
+			"type": "object",
+			"properties": {
+				"prompt": {
+					"type": "string"
+				},
+				"iterations": {
+					"type": "integer"
+				},
+				"durationMs": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"prompt"
+			]
+		},
 		"AbortAndPromptParams": {
 			"type": "object",
 			"properties": {
@@ -7359,6 +7507,46 @@
 			"required": [
 				"held",
 				"unknown"
+			]
+		},
+		"ScheduleListResult": {
+			"type": "object",
+			"properties": {
+				"prompts": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ScheduledPromptInfo"
+					}
+				}
+			},
+			"required": [
+				"prompts"
+			]
+		},
+		"ScheduleAddParams": {
+			"type": "object",
+			"properties": {
+				"prompt": {
+					"type": "string"
+				},
+				"when": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"prompt",
+				"when"
+			]
+		},
+		"ScheduleCancelParams": {
+			"type": "object",
+			"properties": {
+				"scheduleId": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"scheduleId"
 			]
 		},
 		"ExportHtmlParams": {

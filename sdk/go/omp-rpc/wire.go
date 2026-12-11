@@ -3264,6 +3264,30 @@ func (v *SessionAiu) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type ScheduledPromptInfo struct {
+	ID   float64 `json:"id"`
+	Text string  `json:"text"`
+	// Epoch milliseconds.
+	DueAt float64 `json:"dueAt"`
+}
+
+func (v *ScheduledPromptInfo) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ScheduledPromptInfo", v.decodeFrom)
+}
+
+func (v *ScheduledPromptInfo) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ScheduledPromptInfo
+	d := fieldDecoder{raw: raw, owner: "ScheduledPromptInfo"}
+	d.required("id", &out.ID)
+	d.required("text", &out.Text)
+	d.required("dueAt", &out.DueAt)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionStats struct {
 	SessionID         string          `json:"sessionId"`
 	UserMessages      int64           `json:"userMessages"`
@@ -3779,6 +3803,77 @@ func (v *PromptAck) decodeFrom(raw map[string]json.RawMessage) error {
 	var out PromptAck
 	d := fieldDecoder{raw: raw, owner: "PromptAck"}
 	d.optional("agentInvoked", &out.AgentInvoked)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+// Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms).
+type LoopLimitStatus struct {
+	Kind       LoopLimitStatusKind `json:"kind"`
+	Initial    *int64              `json:"initial,omitempty"`
+	Remaining  *int64              `json:"remaining,omitempty"`
+	DurationMs *float64            `json:"durationMs,omitempty"`
+	DeadlineMs *float64            `json:"deadlineMs,omitempty"`
+}
+
+func (v *LoopLimitStatus) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "LoopLimitStatus", v.decodeFrom)
+}
+
+func (v *LoopLimitStatus) decodeFrom(raw map[string]json.RawMessage) error {
+	var out LoopLimitStatus
+	d := fieldDecoder{raw: raw, owner: "LoopLimitStatus"}
+	d.required("kind", &out.Kind)
+	d.optional("initial", &out.Initial)
+	d.optional("remaining", &out.Remaining)
+	d.optional("durationMs", &out.DurationMs)
+	d.optional("deadlineMs", &out.DeadlineMs)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type LoopLimitStatusKind string
+
+const (
+	LoopLimitStatusKindIterations LoopLimitStatusKind = "iterations"
+	LoopLimitStatusKindDuration   LoopLimitStatusKind = "duration"
+)
+
+func (v *LoopLimitStatusKind) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "LoopLimitStatusKind")
+	if err != nil {
+		return err
+	}
+	switch value := LoopLimitStatusKind(s); value {
+	case LoopLimitStatusKindIterations, LoopLimitStatusKindDuration:
+		*v = value
+		return nil
+	}
+	return unknownValue("LoopLimitStatusKind", s)
+}
+
+type LoopStatus struct {
+	Active bool             `json:"active"`
+	Prompt *string          `json:"prompt,omitempty"`
+	Limit  *LoopLimitStatus `json:"limit,omitempty"`
+}
+
+func (v *LoopStatus) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "LoopStatus", v.decodeFrom)
+}
+
+func (v *LoopStatus) decodeFrom(raw map[string]json.RawMessage) error {
+	var out LoopStatus
+	d := fieldDecoder{raw: raw, owner: "LoopStatus"}
+	d.required("active", &out.Active)
+	d.optional("prompt", &out.Prompt)
+	d.optional("limit", &out.Limit)
 	if d.err != nil {
 		return d.err
 	}
@@ -8019,6 +8114,25 @@ func (v *GetSessionLeaseResult) decodeFrom(raw map[string]json.RawMessage) error
 	return nil
 }
 
+type ScheduleListResult struct {
+	Prompts []ScheduledPromptInfo `json:"prompts"`
+}
+
+func (v *ScheduleListResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ScheduleListResult", v.decodeFrom)
+}
+
+func (v *ScheduleListResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ScheduleListResult
+	d := fieldDecoder{raw: raw, owner: "ScheduleListResult"}
+	d.required("prompts", &out.Prompts)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type ExportHtmlResult struct {
 	Path string `json:"path"`
 }
@@ -8323,6 +8437,31 @@ type PromoteQueuedMessageCommand struct {
 func (c Commands) PromoteQueuedMessage(ctx context.Context, p PromoteQueuedMessageCommand) (PromoteQueuedMessageResult, error) {
 	var out PromoteQueuedMessageResult
 	err := c.call(ctx, "promote_queued_message", p, 0, &out)
+	return out, err
+}
+
+// LoopStartCommand holds the parameters of "loop_start".
+type LoopStartCommand struct {
+	Prompt     string   `json:"prompt"`
+	Iterations *int64   `json:"iterations,omitempty"`
+	DurationMs *float64 `json:"durationMs,omitempty"`
+}
+
+// LoopStart sends "loop_start": Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.
+// Its work completes later with a prompt_result frame carrying the request id (see WithRequestID).
+func (c Commands) LoopStart(ctx context.Context, p LoopStartCommand) error {
+	return c.call(ctx, "loop_start", p, 0, nil)
+}
+
+// LoopStop sends "loop_stop": Stop the active loop; the running turn continues but is not replayed.
+func (c Commands) LoopStop(ctx context.Context) error {
+	return c.call(ctx, "loop_stop", nil, 0, nil)
+}
+
+// LoopStatus sends "loop_status": Report the active loop, if any.
+func (c Commands) LoopStatus(ctx context.Context) (LoopStatus, error) {
+	var out LoopStatus
+	err := c.call(ctx, "loop_status", nil, 0, &out)
 	return out, err
 }
 
@@ -8831,6 +8970,36 @@ func (c Commands) GetSessionLease(ctx context.Context, p GetSessionLeaseCommand)
 	var out GetSessionLeaseResult
 	err := c.call(ctx, "get_session_lease", p, 0, &out)
 	return out, err
+}
+
+// ScheduleList sends "schedule_list": Prompts scheduled to be sent later in this session.
+func (c Commands) ScheduleList(ctx context.Context) (ScheduleListResult, error) {
+	var out ScheduleListResult
+	err := c.call(ctx, "schedule_list", nil, 0, &out)
+	return out, err
+}
+
+// ScheduleAddCommand holds the parameters of "schedule_add".
+type ScheduleAddCommand struct {
+	Prompt string `json:"prompt"`
+	When   string `json:"when"`
+}
+
+// ScheduleAdd sends "schedule_add": Schedule a prompt; `when` is a duration (2h30m), a clock time (14:05) or `reset`.
+func (c Commands) ScheduleAdd(ctx context.Context, p ScheduleAddCommand) (ScheduledPromptInfo, error) {
+	var out ScheduledPromptInfo
+	err := c.call(ctx, "schedule_add", p, 0, &out)
+	return out, err
+}
+
+// ScheduleCancelCommand holds the parameters of "schedule_cancel".
+type ScheduleCancelCommand struct {
+	ScheduleID float64 `json:"scheduleId"`
+}
+
+// ScheduleCancel sends "schedule_cancel": Cancel a scheduled prompt by id.
+func (c Commands) ScheduleCancel(ctx context.Context, p ScheduleCancelCommand) error {
+	return c.call(ctx, "schedule_cancel", p, 0, nil)
 }
 
 // ExportHTMLCommand holds the parameters of "export_html".

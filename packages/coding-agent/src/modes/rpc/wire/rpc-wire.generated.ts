@@ -748,6 +748,13 @@ export interface SessionAiu {
 	unknownCalls: number;
 }
 
+export interface ScheduledPromptInfo {
+	id: number;
+	text: string;
+	/** Epoch milliseconds. */
+	dueAt: number;
+}
+
 export interface SessionStats {
 	sessionId: string;
 	userMessages: number;
@@ -904,6 +911,21 @@ export interface HandoffResult {
 /** `agentInvoked: false` means the prompt completed locally and no `prompt_result` follows. */
 export interface PromptAck {
 	agentInvoked?: boolean;
+}
+
+/** Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms). */
+export interface LoopLimitStatus {
+	kind: "iterations" | "duration";
+	initial?: number;
+	remaining?: number;
+	durationMs?: number;
+	deadlineMs?: number;
+}
+
+export interface LoopStatus {
+	active: boolean;
+	prompt?: string;
+	limit?: LoopLimitStatus;
 }
 
 export type AutoCompactionReason = "threshold" | "overflow" | "idle" | "incomplete";
@@ -1726,6 +1748,12 @@ export interface PromoteQueuedMessageParams {
 	message: string;
 }
 
+export interface LoopStartParams {
+	prompt: string;
+	iterations?: number;
+	durationMs?: number;
+}
+
 export interface AbortAndPromptParams {
 	message: string;
 	/** Images attached to the message. */
@@ -1962,6 +1990,19 @@ export interface GetSessionLeaseResult {
 	unknown: string[];
 }
 
+export interface ScheduleListResult {
+	prompts: ScheduledPromptInfo[];
+}
+
+export interface ScheduleAddParams {
+	prompt: string;
+	when: string;
+}
+
+export interface ScheduleCancelParams {
+	scheduleId: number;
+}
+
 export interface ExportHtmlParams {
 	outputPath?: string;
 }
@@ -2100,6 +2141,9 @@ export interface RpcWireCommands {
 	follow_up: { params: FollowUpParams; result: undefined };
 	remove_queued_message: { params: RemoveQueuedMessageParams; result: RemoveQueuedMessageResult };
 	promote_queued_message: { params: PromoteQueuedMessageParams; result: PromoteQueuedMessageResult };
+	loop_start: { params: LoopStartParams; result: undefined };
+	loop_stop: { params: undefined; result: undefined };
+	loop_status: { params: undefined; result: LoopStatus };
 	abort: { params: undefined; result: undefined };
 	abort_and_prompt: { params: AbortAndPromptParams; result: undefined };
 	abort_and_restore_queue: { params: undefined; result: AbortAndRestoreQueueResult };
@@ -2150,6 +2194,9 @@ export interface RpcWireCommands {
 	abort_bash: { params: undefined; result: undefined };
 	get_session_stats: { params: undefined; result: SessionStats };
 	get_session_lease: { params: GetSessionLeaseParams; result: GetSessionLeaseResult };
+	schedule_list: { params: undefined; result: ScheduleListResult };
+	schedule_add: { params: ScheduleAddParams; result: ScheduledPromptInfo };
+	schedule_cancel: { params: ScheduleCancelParams; result: undefined };
 	export_html: { params: ExportHtmlParams; result: ExportHtmlResult };
 	switch_session: { params: SwitchSessionParams; result: CancellationResult };
 	branch: { params: BranchParams; result: BranchResult };

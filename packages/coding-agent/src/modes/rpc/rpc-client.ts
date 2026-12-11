@@ -30,6 +30,7 @@ import {
 } from "./rpc-messages";
 import type {
 	RpcAbortAndRestoreQueueResult,
+	RpcLoopStatus,
 	RpcAvailableCommandsUpdateFrame,
 	RpcBtwDeltaFrame,
 	RpcBtwHistoryRecord,
@@ -789,6 +790,24 @@ export class RpcClient {
 	}
 
 	/**
+	 * Start a bounded prompt loop (exactly one of `iterations` / `durationMs`); the prompt is submitted now and
+	 * replayed after each idle `agent_end` until the bound is spent.
+	 */
+	async loopStart(prompt: string, bound: { iterations: number } | { durationMs: number }): Promise<void> {
+		this.#getData(await this.#send({ type: "loop_start", prompt, ...bound }));
+	}
+
+	/** Stop the active loop; the running turn is not aborted. */
+	async loopStop(): Promise<void> {
+		this.#getData(await this.#send({ type: "loop_stop" }));
+	}
+
+	/** Report the active loop, if any. */
+	async loopStatus(): Promise<RpcLoopStatus> {
+		return this.#getData<RpcLoopStatus>(await this.#send({ type: "loop_status" }));
+	}
+
+	/**
 	 * Abort current operation.
 	 */
 	async abort(): Promise<void> {
@@ -1213,6 +1232,24 @@ export class RpcClient {
 	async getSessionLease(sessionIds: string[]): Promise<SessionLeaseReport> {
 		const response = await this.#send({ type: "get_session_lease", sessionIds });
 		return this.#getData(response);
+	}
+
+	/** Prompts scheduled to be sent later in this session. */
+	async scheduleList(): Promise<{ id: number; text: string; dueAt: number }[]> {
+		const response = await this.#send({ type: "schedule_list" });
+		return this.#getData<{ prompts: { id: number; text: string; dueAt: number }[] }>(response).prompts;
+	}
+
+	/** Schedule `prompt`; `when` is a duration (2h30m), a clock time (14:05) or `reset`. */
+	async scheduleAdd(prompt: string, when: string): Promise<{ id: number; text: string; dueAt: number }> {
+		const response = await this.#send({ type: "schedule_add", prompt, when });
+		return this.#getData(response);
+	}
+
+	/** Cancel a scheduled prompt by id. */
+	async scheduleCancel(scheduleId: number): Promise<void> {
+		const response = await this.#send({ type: "schedule_cancel", scheduleId });
+		this.#getData(response);
 	}
 
 	/**

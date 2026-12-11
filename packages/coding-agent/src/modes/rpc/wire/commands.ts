@@ -59,6 +59,14 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		params: { message: "string" },
 		result: "PromoteQueuedMessageResult",
 	},
+	{
+		name: "loop_start",
+		doc: "Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.",
+		params: { prompt: "string", "iterations?": "number.integer", "durationMs?": "number" },
+		completion: "prompt_result",
+	},
+	{ name: "loop_stop", doc: "Stop the active loop; the running turn continues but is not replayed." },
+	{ name: "loop_status", doc: "Report the active loop, if any.", result: "LoopStatus" },
 	{ name: "abort", doc: "Abort the current run." },
 	{
 		name: "abort_and_prompt",
@@ -317,6 +325,18 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		params: { sessionIds: "string[]" },
 		result: { held: "string[]", unknown: "string[]" },
 	},
+	{
+		name: "schedule_list",
+		doc: "Prompts scheduled to be sent later in this session.",
+		result: { prompts: "ScheduledPromptInfo[]" },
+	},
+	{
+		name: "schedule_add",
+		doc: "Schedule a prompt; `when` is a duration (2h30m), a clock time (14:05) or `reset`.",
+		params: { prompt: "string", when: "string" },
+		result: "ScheduledPromptInfo",
+	},
+	{ name: "schedule_cancel", doc: "Cancel a scheduled prompt by id.", params: { scheduleId: "number" } },
 	{
 		name: "export_html",
 		doc: "Export the session as HTML; returns the written path.",

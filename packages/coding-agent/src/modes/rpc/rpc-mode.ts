@@ -58,6 +58,14 @@ import {
 	type WordCompletionQuery,
 	wordCompletionQuery,
 } from "../view-model/prompt/word-completion";
+import {
+	consumeLoopLimitIteration,
+	createLoopLimitRuntime,
+	isLoopDurationExpired,
+	isLoopLimitExhausted,
+	type LoopLimitConfig,
+} from "../loop-limit";
+import type { LoopLimitRuntime } from "../view-model/status-line/loop";
 import { requestTextPrediction, textPredictionBackend } from "../../predict/client";
 import { type AgentSession, type NavigateTreeResult, SessionBusyError } from "../../session/agent-session";
 import type { AgentSessionHandle } from "../../session/agent-session-handle";
@@ -74,6 +82,7 @@ import {
 	findRecentSessionContinuation,
 	resolveResumeTarget,
 } from "../../session/session-listing";
+import { resolveScheduleWhen } from "../../session/scheduled-prompts";
 import { probeSessionLeases } from "../../session/session-storage";
 import { USER_INTERRUPT_LABEL } from "../../session/messages";
 import { createSkillPromptMessage } from "../skill-command";
@@ -926,6 +935,23 @@ export async function handleRpcSteerSubagent(
 	}
 }
 
+/** `loop_start` bound: exactly one positive `iterations` (integer) or `durationMs`; returns the error message otherwise. */
+export function parseRpcLoopLimit(iterations: unknown, durationMs: unknown): LoopLimitConfig | string {
+	const hasIterations = iterations !== undefined;
+	const hasDuration = durationMs !== undefined;
+	if (hasIterations === hasDuration) return "Provide exactly one of iterations or durationMs";
+	if (hasIterations) {
+		if (typeof iterations !== "number" || !Number.isInteger(iterations) || iterations <= 0) {
+			return "iterations must be a positive integer";
+		}
+		return { kind: "iterations", iterations };
+	}
+	if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs <= 0) {
+		return "durationMs must be a positive number";
+	}
+	return { kind: "duration", durationMs };
+}
+
 /**
  * Watches a session change for the end of the run that was open when it began. A switch that fails after it cancelled
  * the session's jobs has closed that run without an `agent_end` (the run goes idle), even if a `session_switch` hook
@@ -1745,6 +1771,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	const outputWriter = new RpcOutputWriter(stdout, failure => {
 		logger.error("RPC output delivery failed", { error: String(failure) });
 		dictationBridge?.dispose();
+		session.scheduledPrompts.stop();
 		void session
 			.dispose()
 			.finally(() => disposeLocalMcpHost())
@@ -2154,6 +2181,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		uiContext: headless ? undefined : rpcUiContext,
 	});
 
+	// Deliver scheduled prompts in RPC mode too; stopped on shutdown.
+	session.scheduledPrompts.start();
+
+	/** RPC-owned `loop_start` state; replayed after each idle `agent_end` until its budget is spent. */
+	let rpcLoop: { prompt: string; limit: LoopLimitRuntime; sessionId: string; replaying?: boolean } | undefined;
 	// Output all agent events as JSON; prompt results follow the frame that settled them.
 	session.subscribe(event => {
 		sessionEvents.forward(event);
@@ -2162,6 +2194,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		goalController.observe(event);
 		promptResults.observe(event);
 		settleWatcher.observe(event);
+		if (event.type === "agent_end" && rpcLoop) {
+			const loop = rpcLoop;
+			// Defer past the run teardown so `isStreaming` reflects whether another turn took over.
+			setTimeout(() => void replayRpcLoop(loop), 0);
+		}
 	});
 	await goalController.reconcile();
 	await goalController.settled();
@@ -2194,6 +2231,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			});
 			// Close the realtime call (microphone, socket) before the session it delegates into.
 			dictationBridge.dispose();
+			session.scheduledPrompts.stop();
+			rpcLoop = undefined;
 			await liveBridge.stop();
 			await session.dispose();
 			// Releasing the session's leases starts private unit shutdown, but
@@ -2375,6 +2414,51 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			});
 			return "admitted";
 		});
+	/** Submit one loop iteration through the same ordered path as a host `prompt` (no `prompt_result` id). */
+	const replayRpcLoop = async (loop: NonNullable<typeof rpcLoop>): Promise<void> => {
+		if (rpcLoop !== loop || loop.replaying) return;
+		loop.replaying = true;
+		try {
+			// `isStreaming` can outlive `agent_end` during run teardown, and another turn (queued
+			// follow-up, goal continuation) may take over: replay once the session is idle.
+			await session.waitForIdle();
+		} finally {
+			loop.replaying = false;
+		}
+		if (rpcLoop !== loop) return;
+		if (shutdownState.requested || session.sessionId !== loop.sessionId) {
+			rpcLoop = undefined;
+			return;
+		}
+		if (
+			isLoopLimitExhausted(loop.limit) ||
+			isLoopDurationExpired(loop.limit) ||
+			!consumeLoopLimitIteration(loop.limit)
+		) {
+			rpcLoop = undefined;
+			return;
+		}
+		const command: OrderedUserInput = { type: "prompt", message: loop.prompt };
+		inputGate.accept(command);
+		// A `prompt` dispatch needs a ticket; with no request id its result frame carries no id.
+		const ticket = promptResults.begin(undefined);
+		try {
+			const outcome = await dispatchOrderedUserInput(command, ticket);
+			if (outcome === "local") promptResults.discard(ticket);
+			if (outcome === "cancelled") promptResults.dropped(ticket);
+			if (outcome !== "admitted" && outcome !== "builtin-agent" && rpcLoop === loop) rpcLoop = undefined;
+		} catch (loopError) {
+			promptResults.discard(ticket);
+			if (rpcLoop === loop) rpcLoop = undefined;
+			output({
+				type: "notice",
+				level: "error",
+				message: `Loop stopped: ${toError(loopError).message}`,
+				source: "loop",
+			});
+		}
+	};
+
 	// Abort controllers for builtin commands whose work outlives the prompt
 	// response (e.g. the `/mcp reauth` browser wait, dispatched through
 	// `runCommandInBackground`). Host abort and disconnect must tear those
@@ -2449,8 +2533,50 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				return success(id, "promote_queued_message", { promoted: session.promoteQueuedMessage(command.message) });
 			}
 
+			case "loop_start": {
+				if (typeof command.prompt !== "string" || !command.prompt.trim()) {
+					return error(id, "loop_start", "prompt must be a non-empty string");
+				}
+				const config = parseRpcLoopLimit(command.iterations, command.durationMs);
+				if (typeof config === "string") return error(id, "loop_start", config);
+				if (rpcLoop) return error(id, "loop_start", "A loop is already active; send loop_stop first");
+				const limit = createLoopLimitRuntime(config)!;
+				consumeLoopLimitIteration(limit);
+				const loop = { prompt: command.prompt, limit, sessionId: session.sessionId };
+				rpcLoop = loop;
+				const loopCommand: OrderedUserInput = { type: "prompt", message: command.prompt };
+				inputGate.accept(loopCommand);
+				const ticket = promptResults.begin(id);
+				try {
+					const outcome = await dispatchOrderedUserInput(loopCommand, ticket);
+					if (outcome === "local") promptResults.discard(ticket);
+					if (outcome === "cancelled") promptResults.dropped(ticket);
+					if ((outcome === "local" || outcome === "cancelled") && rpcLoop === loop) rpcLoop = undefined;
+					return success(id, "loop_start");
+				} catch (loopSetupError) {
+					promptResults.discard(ticket);
+					if (rpcLoop === loop) rpcLoop = undefined;
+					throw loopSetupError;
+				}
+			}
+
+			case "loop_stop": {
+				rpcLoop = undefined;
+				return success(id, "loop_stop");
+			}
+
+			case "loop_status": {
+				const loop = rpcLoop;
+				return success(
+					id,
+					"loop_status",
+					loop ? { active: true, prompt: loop.prompt, limit: { ...loop.limit } } : { active: false },
+				);
+			}
+
 			case "abort": {
 				goalController.stopForHostAbort();
+				rpcLoop = undefined;
 				abortBuiltinCommands("RPC command aborted by host");
 				await session.abort({ reason: USER_INTERRUPT_LABEL });
 				return success(id, "abort");
@@ -3114,6 +3240,31 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				await session.hydratePersistedSubagents();
 				const stats = session.getSessionStats();
 				return success(id, "get_session_stats", stats);
+			}
+
+			case "schedule_list": {
+				const prompts = session.scheduledPrompts.prompts.map(({ id, text, dueAt }) => ({ id, text, dueAt }));
+				return success(id, "schedule_list", { prompts });
+			}
+
+			case "schedule_add": {
+				const { prompt, when } = command;
+				if (typeof prompt !== "string" || !prompt.trim())
+					return error(id, "schedule_add", "prompt must be non-empty");
+				if (typeof when !== "string" || !when.trim()) return error(id, "schedule_add", "when must be non-empty");
+				const resolved = await resolveScheduleWhen(when, Date.now(), () =>
+					session.resolveRateLimitResetAt(AbortSignal.timeout(5_000)),
+				);
+				if ("message" in resolved) return error(id, "schedule_add", resolved.message);
+				const added = session.scheduledPrompts.add(prompt, resolved.dueAt);
+				return success(id, "schedule_add", { id: added.id, text: added.text, dueAt: added.dueAt });
+			}
+
+			case "schedule_cancel": {
+				if (!session.scheduledPrompts.cancel(command.scheduleId)) {
+					return error(id, "schedule_cancel", `No scheduled prompt #${command.scheduleId}`);
+				}
+				return success(id, "schedule_cancel");
 			}
 
 			case "get_session_lease": {

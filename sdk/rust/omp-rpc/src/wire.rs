@@ -3492,6 +3492,15 @@ pub struct SessionAiu {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduledPromptInfo {
+	pub id: f64,
+	pub text: String,
+	/// Epoch milliseconds.
+	#[serde(rename = "dueAt")]
+	pub due_at: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionStats {
 	#[serde(rename = "sessionId")]
 	pub session_id: String,
@@ -3741,6 +3750,29 @@ pub struct HandoffResult {
 pub struct PromptAck {
 	#[serde(rename = "agentInvoked", default, skip_serializing_if = "Option::is_none")]
 	pub agent_invoked: Option<bool>,
+}
+
+/// Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoopLimitStatus {
+	pub kind: LoopLimitStatusKind,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub initial: Option<i64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub remaining: Option<i64>,
+	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<f64>,
+	#[serde(rename = "deadlineMs", default, skip_serializing_if = "Option::is_none")]
+	pub deadline_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoopStatus {
+	pub active: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub prompt: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub limit: Option<LoopLimitStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -5510,6 +5542,15 @@ pub struct PromoteQueuedMessageParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoopStartParams {
+	pub prompt: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub iterations: Option<i64>,
+	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AbortAndPromptParams {
 	pub message: String,
 	/// Images attached to the message.
@@ -5833,6 +5874,23 @@ pub struct GetSessionLeaseParams {
 pub struct GetSessionLeaseResult {
 	pub held: Vec<String>,
 	pub unknown: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleListResult {
+	pub prompts: Vec<ScheduledPromptInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleAddParams {
+	pub prompt: String,
+	pub when: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleCancelParams {
+	#[serde(rename = "scheduleId")]
+	pub schedule_id: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6263,6 +6321,24 @@ impl LogoutAccountType {
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LoopLimitStatusKind {
+	#[serde(rename = "iterations")]
+	Iterations,
+	#[serde(rename = "duration")]
+	Duration,
+}
+
+impl LoopLimitStatusKind {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Iterations => "iterations",
+			Self::Duration => "duration",
+		}
+	}
+}
+
 /// The constant `"cost_cap"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LitCostCap;
@@ -6576,6 +6652,59 @@ impl Command for PromoteQueuedMessageCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<PromoteQueuedMessageResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.
+///
+/// The returned value is only the acknowledgement: the work completes with a
+/// `prompt_result` notification carrying this command's id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoopStartCommand {
+	pub prompt: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub iterations: Option<i64>,
+	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<f64>,
+}
+
+impl Command for LoopStartCommand {
+	const NAME: &'static str = "loop_start";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ();
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		let _ = data;
+		Ok(())
+	}
+}
+
+/// Stop the active loop; the running turn continues but is not replayed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LoopStopCommand {}
+
+impl Command for LoopStopCommand {
+	const NAME: &'static str = "loop_stop";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ();
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		let _ = data;
+		Ok(())
+	}
+}
+
+/// Report the active loop, if any.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct LoopStatusCommand {}
+
+impl Command for LoopStatusCommand {
+	const NAME: &'static str = "loop_status";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = LoopStatus;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<LoopStatus>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 
@@ -7418,6 +7547,55 @@ impl Command for GetSessionLeaseCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<GetSessionLeaseResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Prompts scheduled to be sent later in this session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ScheduleListCommand {}
+
+impl Command for ScheduleListCommand {
+	const NAME: &'static str = "schedule_list";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ScheduleListResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<ScheduleListResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Schedule a prompt; `when` is a duration (2h30m), a clock time (14:05) or `reset`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleAddCommand {
+	pub prompt: String,
+	pub when: String,
+}
+
+impl Command for ScheduleAddCommand {
+	const NAME: &'static str = "schedule_add";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ScheduledPromptInfo;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<ScheduledPromptInfo>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// Cancel a scheduled prompt by id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleCancelCommand {
+	#[serde(rename = "scheduleId")]
+	pub schedule_id: f64,
+}
+
+impl Command for ScheduleCancelCommand {
+	const NAME: &'static str = "schedule_cancel";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ();
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		let _ = data;
+		Ok(())
 	}
 }
 

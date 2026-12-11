@@ -126,7 +126,14 @@ import {
 	isLocalAgentSession,
 } from "../session/agent-session-handle";
 import { type AiuTotals, sessionAiu } from "../session/aiu-billing";
-import { formatScheduledStatus, scheduledStatusRefreshMs } from "../session/scheduled-prompts";
+import { formatScheduledStatus, resolveScheduleWhen, scheduledStatusRefreshMs } from "../session/scheduled-prompts";
+import {
+	type AutomationEndpointPublication,
+	type AutomationHostController,
+	type AutomationStatus,
+	publishAutomationEndpoint,
+} from "../automation/local-endpoint";
+import { cfgAutomationLocalEndpoint } from "../automation/settings";
 import type { TranscriptEntryLike } from "../session/transcript/transcript-entry";
 import type { BashExecutionMessage, PythonExecutionMessage } from "../session/transcript/messages";
 import type { CompactMode, ShakeMode } from "../session/compaction";
@@ -877,6 +884,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	/** Aborts the in-flight `--while` / `--until` evaluation so its child process cannot outlive the loop. */
 	#loopConditionAbort: AbortController | undefined;
 	#loopAutoSubmitTimer: NodeJS.Timeout | undefined;
+	/** A loop start or schedule from the automation endpoint is waiting for confirmation at this terminal. */
+	#automationApprovalPending = false;
 	#pendingLoopIterations = 0;
 	#todoAutoClearTimer: NodeJS.Timeout | undefined;
 	#todoAutoClearGeneration = 0;
@@ -2606,6 +2615,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		});
 
 		this.#eventBusUnsubscribers.push(this.#runScheduledPrompts());
+		if (cfgAutomationLocalEndpoint.get(this.session.settings)) {
+			this.#eventBusUnsubscribers.push(this.#runAutomationEndpoint());
+		}
 
 		this.#eventBusUnsubscribers.push(
 			this.session.subscribe(event => {
@@ -8065,6 +8077,179 @@ export class InteractiveMode implements InteractiveModeContext {
 			unsubscribe();
 			clearTimeout(refresh);
 			scheduler.stop();
+		};
+	}
+
+	/**
+	 * Publish the owner-only local automation endpoint (`automation.localEndpoint`). Loop
+	 * starts and schedules it requests are confirmed at this terminal before they take effect.
+	 */
+	#runAutomationEndpoint(): () => void {
+		let publication: AutomationEndpointPublication | undefined;
+		let disposed = false;
+		const status = (): AutomationStatus => ({
+			pid: process.pid,
+			sessionId: this.sessionManager.getSessionId(),
+			loop: this.loopModeEnabled
+				? {
+						state: this.loopModePaused ? "paused" : this.loopPrompt ? "running" : "waiting",
+						prompt: this.loopPrompt ?? null,
+						limit: this.loopLimit ?? null,
+					}
+				: null,
+			scheduled: this.session.scheduledPrompts.prompts.map(({ id, text, dueAt }) => ({ id, text, dueAt })),
+			goal: this.session.getGoalModeState()?.goal ?? null,
+		});
+		// Approval is one dialog at a time; the session must still be the one the request named.
+		const approve = async (
+			title: string,
+			message: string,
+			sessionId: string,
+		): Promise<"ok" | "busy" | "denied" | "stale"> => {
+			if (this.#automationApprovalPending) return "busy";
+			this.#automationApprovalPending = true;
+			try {
+				let confirmed = false;
+				try {
+					confirmed = await this.showHookConfirm(title, message, { signal: AbortSignal.timeout(120_000) });
+				} catch {
+					confirmed = false;
+				}
+				if (this.sessionManager.getSessionId() !== sessionId || this.#isShuttingDown) return "stale";
+				return confirmed ? "ok" : "denied";
+			} finally {
+				this.#automationApprovalPending = false;
+			}
+		};
+		const refusal = (outcome: "busy" | "denied" | "stale") =>
+			outcome === "busy"
+				? ({ ok: false, error: "busy", message: "Another automation request is awaiting confirmation" } as const)
+				: outcome === "stale"
+					? ({
+							ok: false,
+							error: "stale_session",
+							message: "The session changed while awaiting confirmation",
+						} as const)
+					: ({ ok: false, error: "denied", message: "Declined at the host terminal" } as const);
+		const goalUnavailable = () =>
+			({
+				ok: false,
+				error: "unavailable",
+				message: "Goal commands are unavailable at the host (plan or vibe mode, or goal.enabled is off)",
+			}) as const;
+		const controller: AutomationHostController = {
+			sessionId: () => this.sessionManager.getSessionId(),
+			status,
+			startLoop: async (prompt, limit, condition) => {
+				if (this.loopModeEnabled) {
+					return { ok: false, error: "loop_active", message: "Loop mode is already active; stop it first" };
+				}
+				const sessionId = this.sessionManager.getSessionId();
+				const outcome = await approve(
+					"Automation: start loop?",
+					`Repeat this prompt for ${describeLoopLimit(limit)}${condition ? `, continuing ${describeLoopCondition(condition)}` : ""}:\n\n${prompt}${condition ? `\n\nThe condition runs this shell command after every turn:\n${condition.command}` : ""}`,
+					sessionId,
+				);
+				if (outcome !== "ok") return refusal(outcome);
+				if (this.loopModeEnabled) {
+					return { ok: false, error: "loop_active", message: "Loop mode was enabled meanwhile" };
+				}
+				this.#enableLoopMode(limit, condition, true);
+				this.setLoopPrompt(prompt);
+				this.armLoopAutoSubmit();
+				return { ok: true, value: status() };
+			},
+			stopLoop: () => {
+				this.disableLoopMode("Loop mode disabled by the automation endpoint.");
+				return status();
+			},
+			addSchedule: async (prompt, when) => {
+				const resolved = await resolveScheduleWhen(when, Date.now(), () =>
+					this.session.resolveRateLimitResetAt(AbortSignal.timeout(5_000)),
+				);
+				if ("message" in resolved) return { ok: false, error: "invalid_argument", message: resolved.message };
+				const sessionId = this.sessionManager.getSessionId();
+				const outcome = await approve(
+					"Automation: schedule prompt?",
+					`Send this prompt at ${new Date(resolved.dueAt).toLocaleString()}:\n\n${prompt}`,
+					sessionId,
+				);
+				if (outcome !== "ok") return refusal(outcome);
+				const added = this.session.scheduledPrompts.add(prompt, resolved.dueAt);
+				this.showStatus(`Scheduled prompt #${added.id} added by the automation endpoint.`);
+				return { ok: true, value: { id: added.id, text: added.text, dueAt: added.dueAt } };
+			},
+			cancelSchedule: id => this.session.scheduledPrompts.cancel(id),
+			queuePrompt: async prompt => {
+				const sessionId = this.sessionManager.getSessionId();
+				const outcome = await approve("Automation: send prompt?", `Send this prompt:\n\n${prompt}`, sessionId);
+				if (outcome !== "ok") return refusal(outcome);
+				// Same admission as a tray retry: queued behind a running turn, otherwise a new turn.
+				const queued = this.session.isStreaming;
+				const send = queued ? this.session.followUp(prompt) : this.session.prompt(prompt);
+				Promise.resolve(send).catch((error: unknown) => this.showError(errorMessage(error)));
+				return { ok: true, value: { admission: queued ? "queued" : "started" } };
+			},
+			removeQueued: (prompt, queue) => this.session.removeQueuedMessage(prompt, queue),
+			// Goal ops reuse the `/goal` handlers; a blocked command (plan/vibe mode, goals disabled) is unavailable.
+			setGoal: async objective => {
+				if (this.#goalCommandBlocked()) return goalUnavailable();
+				if (!this.goalModeEnabled && this.#getPausedGoalState()) {
+					return { ok: false, error: "invalid_operation", message: "A goal is paused; resume or clear it first" };
+				}
+				const sessionId = this.sessionManager.getSessionId();
+				const outcome = await approve(
+					this.goalModeEnabled ? "Automation: replace goal?" : "Automation: set goal?",
+					`Work toward this goal until it completes:\n\n${objective}`,
+					sessionId,
+				);
+				if (outcome !== "ok") return refusal(outcome);
+				await this.#handleGoalSetSubcommand(objective);
+				return { ok: true, value: status() };
+			},
+			pauseGoal: async () => {
+				if (this.#goalCommandBlocked()) return goalUnavailable();
+				if (!this.goalModeEnabled) return { ok: false, error: "not_found", message: "No active goal to pause" };
+				await this.#pauseGoalAction();
+				return { ok: true, value: status() };
+			},
+			resumeGoal: async () => {
+				if (this.#goalCommandBlocked()) return goalUnavailable();
+				const paused = this.#getPausedGoalState();
+				if (!paused) return { ok: false, error: "not_found", message: "No paused goal to resume" };
+				const sessionId = this.sessionManager.getSessionId();
+				const outcome = await approve(
+					"Automation: resume goal?",
+					`Resume work toward this goal:\n\n${paused.goal?.objective ?? ""}`,
+					sessionId,
+				);
+				if (outcome !== "ok") return refusal(outcome);
+				await this.#resumeGoalAction();
+				return { ok: true, value: status() };
+			},
+			clearGoal: async () => {
+				if (this.#goalCommandBlocked()) return goalUnavailable();
+				if (!this.goalModeEnabled && !this.#getPausedGoalState()) {
+					return { ok: false, error: "not_found", message: "No goal to clear" };
+				}
+				// `/goal drop` without its confirmation dialog: clearing starts no turns.
+				await this.session.goalRuntime.dropGoal();
+				await this.#exitGoalMode({ reason: "dropped" });
+				this.showStatus("Goal cleared by the automation endpoint.");
+				return { ok: true, value: status() };
+			},
+		};
+		void publishAutomationEndpoint(controller).then(
+			published => {
+				if (disposed) void published.close();
+				else publication = published;
+			},
+			(error: unknown) => this.showWarning(`Automation endpoint unavailable: ${errorMessage(error)}`),
+		);
+		return () => {
+			disposed = true;
+			void publication?.close();
+			publication = undefined;
 		};
 	}
 

@@ -85,6 +85,11 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.collabHelp,
 	},
 	{
+		name: "automation",
+		load: () => import("./commands/automation").then(m => m.default),
+		help: commandHelp.automationHelp,
+	},
+	{
 		name: "commit",
 		load: () => import("./commands/commit").then(m => m.default),
 		help: commandHelp.commitHelp,
