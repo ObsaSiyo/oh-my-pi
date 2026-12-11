@@ -73,6 +73,24 @@ describe("budget endpoint ops", () => {
 			value: { workflowId: "wf-1", state: "known", envelope: { revision: 2 } },
 		});
 	});
+
+	it("budget_raise to or below the current ceiling is invalid_argument and opens no dialog", async () => {
+		const { prompts, module } = await setup("approved");
+		for (const ceiling of [5, 1, 0, -3, "x"]) {
+			expect(await module.ops.budget_raise.handler({ ceiling })).toMatchObject({
+				ok: false,
+				error: "invalid_argument",
+			});
+		}
+		expect(prompts).toHaveLength(0);
+	});
+
+	it("budget_show carries no owner or approver identity", async () => {
+		const { module } = await setup("approved");
+		const shown = JSON.stringify(await module.ops.budget_show.handler({}));
+		expect(shown).not.toContain('"owner"');
+		expect(shown).not.toContain("approvedBy");
+	});
 });
 
 describe("budget visibility surfaces", () => {

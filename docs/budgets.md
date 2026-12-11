@@ -23,7 +23,7 @@ The session's link to its workflow (`workflow_link`) survives reopening the sess
 
 ## Endpoint ops
 
-The `omp automation` local endpoint exposes `budget_show` (a read) and `budget_raise` (`sessionId`, `ceiling`, optional `workflowId`). `budget_raise` always asks at the host and is recorded in `approvals`; the endpoint never raises a budget on its own. Over RPC, `get_budget` returns the linked snapshot (`null` while unlinked). Turn-starting ops are refused with `budget_exhausted` before any approval dialog opens when the envelope has no admissible balance.
+The `omp automation` local endpoint exposes `budget_show` (a read) and `budget_raise` (`sessionId`, `ceiling`, optional `workflowId`). `budget_raise` always asks at the host and is recorded in `approvals`; the endpoint never raises a budget on its own. A ceiling at or below the current one is refused with `invalid_argument` without opening a dialog, and `budget_show` omits the owner and approver. The CLI forms are `omp automation budget-show` and `omp automation budget-raise --session <id> --ceiling <n>`. Over RPC, `get_budget` returns the linked snapshot (`null` while unlinked). Turn-starting ops are refused with `budget_exhausted` before any approval dialog opens when the envelope has no admissible balance.
 
 ## Gate order
 

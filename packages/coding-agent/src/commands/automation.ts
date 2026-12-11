@@ -32,6 +32,8 @@ const ACTIONS = [
 	"trace",
 	"trace-capture",
 	"logs",
+	"budget-show",
+	"budget-raise",
 ] as const;
 
 export default class Automation extends Command {
@@ -73,6 +75,8 @@ export default class Automation extends Command {
 		level: Flags.string({ description: "Lowest log level (logs)", options: ["debug", "info", "warn", "error"] }),
 		since: Flags.integer({ description: "Only log lines at or after this epoch ms (logs)" }),
 		"request-id": Flags.string({ description: "Idempotency key: a retry with the same key never acts twice" }),
+		workflow: Flags.string({ description: "Workflow budget id; default: the session's linked one (budget-*)" }),
+		ceiling: Flags.string({ description: "New, higher budget ceiling (budget-raise)" }),
 	};
 
 	static examples = [
@@ -93,147 +97,18 @@ export default class Automation extends Command {
 		"omp automation todos",
 		"omp automation cancel-subagent --session <id> --id <subagent-id>",
 		"omp automation logs --level warn --limit 50",
+		"omp automation budget-show",
+		"omp automation budget-raise --session <id> --ceiling 20 --request-id raise-1",
 	];
 
 	async run(): Promise<void> {
 		const { args, flags } = await this.parse(Automation);
 		const action = (args.action ?? "status") as (typeof ACTIONS)[number];
-		const sessionId = (): string => {
-			if (!flags.session)
-				throw new CliUsageError(`automation ${action} requires --session <id> (see automation status)`);
-			return flags.session;
-		};
-		const prompt = (): string => {
-			if (!flags.prompt?.trim()) throw new CliUsageError(`automation ${action} requires --prompt`);
-			return flags.prompt;
-		};
-		const id = (): string => {
-			if (!flags.id?.trim()) throw new CliUsageError(`automation ${action} requires --id`);
-			return flags.id.trim();
-		};
 		if (action === "events" && flags.follow) {
 			await followEvents(flags.pid, flags.after);
 			return;
 		}
-		let request: AutomationRequest;
-		switch (action) {
-			case "status":
-				request = { op: "status" };
-				break;
-			case "loop-start":
-				if ((flags.iterations === undefined) === (flags.minutes === undefined)) {
-					throw new CliUsageError("automation loop-start requires exactly one of --iterations or --minutes");
-				}
-				if (flags.while !== undefined && flags.until !== undefined) {
-					throw new CliUsageError("automation loop-start accepts only one of --while or --until");
-				}
-				request = {
-					op: "loop_start",
-					sessionId: sessionId(),
-					prompt: prompt(),
-					...(flags.iterations === undefined
-						? { durationMs: (flags.minutes ?? 0) * 60_000 }
-						: { iterations: flags.iterations }),
-					...(flags.while !== undefined ? { condition: { command: flags.while, until: false } } : {}),
-					...(flags.until !== undefined ? { condition: { command: flags.until, until: true } } : {}),
-				};
-				break;
-			case "loop-stop":
-				request = { op: "loop_stop", sessionId: sessionId() };
-				break;
-			case "schedule-add":
-				if (!flags.when) throw new CliUsageError("automation schedule-add requires --when");
-				request = { op: "schedule_add", sessionId: sessionId(), prompt: prompt(), when: flags.when };
-				break;
-			case "schedule-cancel": {
-				const scheduleId = Number(id());
-				if (!Number.isSafeInteger(scheduleId))
-					throw new CliUsageError("--id must be an integer for schedule-cancel");
-				request = { op: "schedule_cancel", sessionId: sessionId(), id: scheduleId };
-				break;
-			}
-			case "queue":
-				request = { op: "queue_prompt", sessionId: sessionId(), prompt: prompt() };
-				break;
-			case "queue-remove":
-				request = {
-					op: "queue_remove",
-					sessionId: sessionId(),
-					prompt: prompt(),
-					queue: flags.queue === "steering" ? "steering" : "followUp",
-				};
-				break;
-			case "goal-set":
-				if (!flags.objective?.trim()) throw new CliUsageError("automation goal-set requires --objective");
-				request = { op: "goal_set", sessionId: sessionId(), objective: flags.objective };
-				break;
-			case "goal-pause":
-				request = { op: "goal_pause", sessionId: sessionId() };
-				break;
-			case "goal-resume":
-				request = { op: "goal_resume", sessionId: sessionId() };
-				break;
-			case "goal-clear":
-				request = { op: "goal_clear", sessionId: sessionId() };
-				break;
-			case "events":
-				request = {
-					op: "events",
-					after: flags.after ?? 0,
-					...(flags.limit === undefined ? {} : { limit: flags.limit }),
-					waitMs: Math.min((flags.wait ?? 0) * 1000, MAX_WAIT_MS),
-				};
-				break;
-			case "subagents":
-				request = { op: "subagents" };
-				break;
-			case "subagent-log":
-				request = {
-					op: "subagent_messages",
-					subagentId: id(),
-					...(flags["from-byte"] === undefined ? {} : { fromByte: flags["from-byte"] }),
-				};
-				break;
-			case "jobs":
-				request = { op: "jobs" };
-				break;
-			case "todos":
-				request = { op: "todos" };
-				break;
-			case "approvals":
-				request = { op: "approvals" };
-				break;
-			case "abort":
-				request = { op: "abort", sessionId: sessionId() };
-				break;
-			case "cancel-subagent":
-				request = { op: "cancel_subagent", sessionId: sessionId(), subagentId: id() };
-				break;
-			case "job-cancel":
-				request = { op: "job_cancel", sessionId: sessionId(), id: id() };
-				break;
-			case "trace":
-				request = { op: "trace", ...(flags.limit === undefined ? {} : { limit: flags.limit }) };
-				break;
-			case "trace-capture":
-				if (!flags.capture) throw new CliUsageError("automation trace-capture requires --capture start|stop");
-				request = {
-					op: "trace_capture",
-					sessionId: sessionId(),
-					action: flags.capture,
-					...(flags["max-bytes"] === undefined ? {} : { maxBytes: flags["max-bytes"] }),
-				};
-				break;
-			case "logs":
-				request = {
-					op: "logs",
-					...(flags.level ? { level: flags.level } : {}),
-					...(flags.since === undefined ? {} : { since: flags.since }),
-					...(flags.limit === undefined ? {} : { limit: flags.limit }),
-				};
-				break;
-		}
-		if (flags["request-id"] && "sessionId" in request) request = { ...request, requestId: flags["request-id"] };
+		const request = automationRequest(action, flags);
 		let result: AutomationResult<unknown>;
 		try {
 			result = await requestAutomation(request, { pid: flags.pid });
@@ -280,4 +155,183 @@ async function followEvents(pid: number | undefined, after: number | undefined):
 			cursor = numberField(event, "sequence") ?? cursor;
 		}
 	}
+}
+
+/** Flags `automationRequest` reads; every field is optional as the CLI parses it. */
+export interface AutomationFlags {
+	session?: string;
+	prompt?: string;
+	queue?: string;
+	while?: string;
+	until?: string;
+	objective?: string;
+	iterations?: number;
+	minutes?: number;
+	when?: string;
+	id?: string;
+	after?: number;
+	wait?: number;
+	limit?: number;
+	"from-byte"?: number;
+	capture?: string;
+	"max-bytes"?: number;
+	level?: string;
+	since?: number;
+	workflow?: string;
+	ceiling?: string;
+	"request-id"?: string;
+}
+
+/** The endpoint request for one CLI action; usage errors throw before the host is contacted. */
+export function automationRequest(action: string, flags: AutomationFlags): AutomationRequest {
+	const sessionId = (): string => {
+		if (!flags.session)
+			throw new CliUsageError(`automation ${action} requires --session <id> (see automation status)`);
+		return flags.session;
+	};
+	const prompt = (): string => {
+		if (!flags.prompt?.trim()) throw new CliUsageError(`automation ${action} requires --prompt`);
+		return flags.prompt;
+	};
+	const id = (): string => {
+		if (!flags.id?.trim()) throw new CliUsageError(`automation ${action} requires --id`);
+		return flags.id.trim();
+	};
+	let request: AutomationRequest;
+	switch (action) {
+		case "status":
+			request = { op: "status" };
+			break;
+		case "loop-start":
+			if ((flags.iterations === undefined) === (flags.minutes === undefined)) {
+				throw new CliUsageError("automation loop-start requires exactly one of --iterations or --minutes");
+			}
+			if (flags.while !== undefined && flags.until !== undefined) {
+				throw new CliUsageError("automation loop-start accepts only one of --while or --until");
+			}
+			request = {
+				op: "loop_start",
+				sessionId: sessionId(),
+				prompt: prompt(),
+				...(flags.iterations === undefined
+					? { durationMs: (flags.minutes ?? 0) * 60_000 }
+					: { iterations: flags.iterations }),
+				...(flags.while !== undefined ? { condition: { command: flags.while, until: false } } : {}),
+				...(flags.until !== undefined ? { condition: { command: flags.until, until: true } } : {}),
+			};
+			break;
+		case "loop-stop":
+			request = { op: "loop_stop", sessionId: sessionId() };
+			break;
+		case "schedule-add":
+			if (!flags.when) throw new CliUsageError("automation schedule-add requires --when");
+			request = { op: "schedule_add", sessionId: sessionId(), prompt: prompt(), when: flags.when };
+			break;
+		case "schedule-cancel": {
+			const scheduleId = Number(id());
+			if (!Number.isSafeInteger(scheduleId)) throw new CliUsageError("--id must be an integer for schedule-cancel");
+			request = { op: "schedule_cancel", sessionId: sessionId(), id: scheduleId };
+			break;
+		}
+		case "queue":
+			request = { op: "queue_prompt", sessionId: sessionId(), prompt: prompt() };
+			break;
+		case "queue-remove":
+			request = {
+				op: "queue_remove",
+				sessionId: sessionId(),
+				prompt: prompt(),
+				queue: flags.queue === "steering" ? "steering" : "followUp",
+			};
+			break;
+		case "goal-set":
+			if (!flags.objective?.trim()) throw new CliUsageError("automation goal-set requires --objective");
+			request = { op: "goal_set", sessionId: sessionId(), objective: flags.objective };
+			break;
+		case "goal-pause":
+			request = { op: "goal_pause", sessionId: sessionId() };
+			break;
+		case "goal-resume":
+			request = { op: "goal_resume", sessionId: sessionId() };
+			break;
+		case "goal-clear":
+			request = { op: "goal_clear", sessionId: sessionId() };
+			break;
+		case "events":
+			request = {
+				op: "events",
+				after: flags.after ?? 0,
+				...(flags.limit === undefined ? {} : { limit: flags.limit }),
+				waitMs: Math.min((flags.wait ?? 0) * 1000, MAX_WAIT_MS),
+			};
+			break;
+		case "subagents":
+			request = { op: "subagents" };
+			break;
+		case "subagent-log":
+			request = {
+				op: "subagent_messages",
+				subagentId: id(),
+				...(flags["from-byte"] === undefined ? {} : { fromByte: flags["from-byte"] }),
+			};
+			break;
+		case "jobs":
+			request = { op: "jobs" };
+			break;
+		case "todos":
+			request = { op: "todos" };
+			break;
+		case "approvals":
+			request = { op: "approvals" };
+			break;
+		case "abort":
+			request = { op: "abort", sessionId: sessionId() };
+			break;
+		case "cancel-subagent":
+			request = { op: "cancel_subagent", sessionId: sessionId(), subagentId: id() };
+			break;
+		case "job-cancel":
+			request = { op: "job_cancel", sessionId: sessionId(), id: id() };
+			break;
+		case "trace":
+			request = { op: "trace", ...(flags.limit === undefined ? {} : { limit: flags.limit }) };
+			break;
+		case "trace-capture":
+			if (!flags.capture) throw new CliUsageError("automation trace-capture requires --capture start|stop");
+			request = {
+				op: "trace_capture",
+				sessionId: sessionId(),
+				action: flags.capture,
+				...(flags["max-bytes"] === undefined ? {} : { maxBytes: flags["max-bytes"] }),
+			};
+			break;
+		case "logs":
+			request = {
+				op: "logs",
+				...(flags.level ? { level: flags.level } : {}),
+				...(flags.since === undefined ? {} : { since: flags.since }),
+				...(flags.limit === undefined ? {} : { limit: flags.limit }),
+			};
+			break;
+		case "budget-show":
+			request = { op: "budget_show", ...(flags.workflow ? { workflowId: flags.workflow } : {}) };
+			break;
+		case "budget-raise": {
+			const ceiling = Number(flags.ceiling);
+			if (!flags.ceiling?.trim() || !Number.isFinite(ceiling) || ceiling <= 0) {
+				throw new CliUsageError("automation budget-raise requires --ceiling <positive number>");
+			}
+			request = {
+				op: "budget_raise",
+				sessionId: sessionId(),
+				ceiling,
+				...(flags.workflow ? { workflowId: flags.workflow } : {}),
+			};
+			break;
+		}
+		default:
+			throw new CliUsageError(`Unknown automation action: ${action}`);
+	}
+	if (flags["request-id"] && "sessionId" in request) request = { ...request, requestId: flags["request-id"] };
+	return request;
 }

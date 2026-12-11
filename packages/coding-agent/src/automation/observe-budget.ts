@@ -46,9 +46,15 @@ export function createBudgetObservation(
 					const read = await showEnvelope(workflowId, dir);
 					const current = await budgetSnapshot(workflowId, dir);
 					if (workflowId === ctx.session().sessionManager.getWorkflowId()) snapshot = current;
+					let shown: object = read;
+					if (read.state === "known") {
+						// Like the snapshot, the endpoint read carries no owner or approver identity.
+						const { owner: _owner, approvedBy: _approvedBy, ...envelope } = read.envelope;
+						shown = { state: read.state, envelope };
+					}
 					return {
 						ok: true,
-						value: { workflowId, ...read, snapshot: current, summary: describeEnvelope(workflowId, read) },
+						value: { workflowId, ...shown, snapshot: current, summary: describeEnvelope(workflowId, read) },
 					};
 				},
 			},
@@ -63,6 +69,14 @@ export function createBudgetObservation(
 						return { ok: false, error: "invalid_argument", message: "ceiling must be a positive number" };
 					}
 					const current = await showEnvelope(workflowId, dir);
+					// Refuse a non-raise before asking the owner: there is nothing to approve.
+					if (current.state === "known" && ceiling <= current.envelope.ceiling) {
+						return {
+							ok: false,
+							error: "invalid_argument",
+							message: `ceiling ${ceiling} does not raise the current ceiling ${current.envelope.ceiling}`,
+						};
+					}
 					const outcome = await ctx.approve(
 						BUDGET_RAISE_KIND,
 						"Automation: raise budget?",
