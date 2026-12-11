@@ -2813,6 +2813,8 @@ pub enum GoalOp {
 	Get,
 	#[serde(rename = "create")]
 	Create,
+	#[serde(rename = "replace")]
+	Replace,
 	#[serde(rename = "resume")]
 	Resume,
 	#[serde(rename = "pause")]
@@ -2827,6 +2829,7 @@ impl GoalOp {
 		match self {
 			Self::Get => "get",
 			Self::Create => "create",
+			Self::Replace => "replace",
 			Self::Resume => "resume",
 			Self::Pause => "pause",
 			Self::Drop => "drop",
@@ -3794,6 +3797,13 @@ pub struct LoopLimitStatus {
 	pub deadline_ms: Option<f64>,
 }
 
+/// Shell command gating each loop replay; `until` continues while it exits 1, otherwise while it exits 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoopCondition {
+	pub command: String,
+	pub until: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoopStatus {
 	pub active: bool,
@@ -3801,6 +3811,9 @@ pub struct LoopStatus {
 	pub prompt: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub limit: Option<LoopLimitStatus>,
+	/// The loop's `while`/`until` gate.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub condition: Option<LoopCondition>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -5587,6 +5600,12 @@ pub struct LoopStartParams {
 	pub iterations: Option<i64>,
 	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms: Option<f64>,
+	/// Shell command run before each replay; the loop continues while it exits 0 (`/loop --while`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub r#while: Option<String>,
+	/// Shell command run before each replay; the loop continues while it exits 1 (`/loop --until`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub until: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5915,6 +5934,16 @@ pub struct SetCacheWarmingResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetAutoRetryParams {
+	pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetAutomationParams {
+	pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetAutomationResult {
 	pub enabled: bool,
 }
 
@@ -6764,7 +6793,7 @@ impl Command for PromoteQueuedMessageCommand {
 	}
 }
 
-/// Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.
+/// Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive); at most one of `while`/`until`. Completed by the first submission's `prompt_result`.
 ///
 /// The returned value is only the acknowledgement: the work completes with a
 /// `prompt_result` notification carrying this command's id.
@@ -6775,6 +6804,12 @@ pub struct LoopStartCommand {
 	pub iterations: Option<i64>,
 	#[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms: Option<f64>,
+	/// Shell command run before each replay; the loop continues while it exits 0 (`/loop --while`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub r#while: Option<String>,
+	/// Shell command run before each replay; the loop continues while it exits 1 (`/loop --until`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub until: Option<String>,
 }
 
 impl Command for LoopStartCommand {
@@ -7637,6 +7672,22 @@ impl Command for AbortRetryCommand {
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		let _ = data;
 		Ok(())
+	}
+}
+
+/// Publish or withdraw the local automation endpoint (`omp automation`); confirmations arrive as `confirm` UI requests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetAutomationCommand {
+	pub enabled: bool,
+}
+
+impl Command for SetAutomationCommand {
+	const NAME: &'static str = "set_automation";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = bool;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<SetAutomationResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.enabled)
 	}
 }
 

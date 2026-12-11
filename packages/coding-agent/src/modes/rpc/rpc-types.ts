@@ -37,7 +37,7 @@ import type { LogoutAccount } from "../view-model/overlays/logout-account-select
 import type { LivePhase } from "../view-model/apps/live-visualizer";
 import type { RpcMessagesPage } from "./rpc-messages";
 import type { GoalModeState } from "../../goals/state";
-import type { LoopLimitRuntime } from "../view-model/status-line/loop";
+import type { LoopConditionConfig, LoopLimitRuntime } from "../view-model/status-line/loop";
 import type { RpcGoalOp, RpcGoalResult } from "./rpc-goal";
 import type { BtwHistoryRecord } from "../../session/btw-history";
 
@@ -61,7 +61,17 @@ export type RpcCommand =
 	| { id?: string; type: "follow_up"; message: string; images?: ImageContent[] }
 	| { id?: string; type: "remove_queued_message"; message: string; queue: "steering" | "followUp" }
 	| { id?: string; type: "promote_queued_message"; message: string }
-	| { id?: string; type: "loop_start"; prompt: string; iterations?: number; durationMs?: number }
+	| {
+			id?: string;
+			type: "loop_start";
+			prompt: string;
+			iterations?: number;
+			durationMs?: number;
+			/** Continue while this shell command exits 0 (`/loop --while`). */
+			while?: string;
+			/** Continue while this shell command exits 1 (`/loop --until`). */
+			until?: string;
+	  }
 	| { id?: string; type: "loop_stop" }
 	| { id?: string; type: "loop_status" }
 	| { id?: string; type: "abort" }
@@ -149,6 +159,7 @@ export type RpcCommand =
 
 	// Retry
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
+	| { id?: string; type: "set_automation"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 
 	// Bash
@@ -286,6 +297,8 @@ export interface RpcLoopStatus {
 	active: boolean;
 	prompt?: string;
 	limit?: LoopLimitRuntime;
+	/** The `while`/`until` gate run before each replay. */
+	condition?: LoopConditionConfig;
 }
 
 export type RpcPromptStatus = "completed" | "aborted" | "error";
@@ -665,6 +678,7 @@ export type RpcResponse =
 
 	// Retry
 	| { id?: string; type: "response"; command: "set_auto_retry"; success: true }
+	| { id?: string; type: "response"; command: "set_automation"; success: true; data: { enabled: boolean } }
 	| { id?: string; type: "response"; command: "abort_retry"; success: true }
 
 	// Bash

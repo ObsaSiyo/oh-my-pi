@@ -399,7 +399,7 @@ export type MessageUpdates = "full" | "delta";
 
 export type TodoStatus = "pending" | "in_progress" | "completed" | "abandoned";
 
-export type GoalOp = "get" | "create" | "resume" | "pause" | "drop";
+export type GoalOp = "get" | "create" | "replace" | "resume" | "pause" | "drop";
 
 export type GoalStatus = "active" | "paused" | "budget-limited" | "complete" | "dropped";
 
@@ -941,10 +941,18 @@ export interface LoopLimitStatus {
 	deadlineMs?: number;
 }
 
+/** Shell command gating each loop replay; `until` continues while it exits 1, otherwise while it exits 0. */
+export interface LoopCondition {
+	command: string;
+	until: boolean;
+}
+
 export interface LoopStatus {
 	active: boolean;
 	prompt?: string;
 	limit?: LoopLimitStatus;
+	/** The loop's `while`/`until` gate. */
+	condition?: LoopCondition;
 }
 
 export type AutoCompactionReason = "threshold" | "overflow" | "idle" | "incomplete";
@@ -1778,6 +1786,10 @@ export interface LoopStartParams {
 	prompt: string;
 	iterations?: number;
 	durationMs?: number;
+	/** Shell command run before each replay; the loop continues while it exits 0 (`/loop --while`). */
+	while?: string;
+	/** Shell command run before each replay; the loop continues while it exits 1 (`/loop --until`). */
+	until?: string;
 }
 
 export interface AbortAndPromptParams {
@@ -2018,6 +2030,14 @@ export interface SetAutoRetryParams {
 	enabled: boolean;
 }
 
+export interface SetAutomationParams {
+	enabled: boolean;
+}
+
+export interface SetAutomationResult {
+	enabled: boolean;
+}
+
 export interface BashParams {
 	command: string;
 	excludeFromContext?: boolean;
@@ -2235,6 +2255,7 @@ export interface RpcWireCommands {
 	set_cache_warming: { params: SetCacheWarmingParams; result: SetCacheWarmingResult };
 	set_auto_retry: { params: SetAutoRetryParams; result: undefined };
 	abort_retry: { params: undefined; result: undefined };
+	set_automation: { params: SetAutomationParams; result: SetAutomationResult };
 	bash: { params: BashParams; result: BashResult };
 	abort_bash: { params: undefined; result: undefined };
 	get_session_stats: { params: undefined; result: SessionStats };

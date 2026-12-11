@@ -14,6 +14,6 @@ export const cfgAutomationLocalEndpoint = register({
 		group: "Automation",
 		label: "Local Automation Endpoint",
 		description:
-			"Publish an owner-only local endpoint (omp automation) that can read and control this interactive session's /loop and /schedule; starting a loop or scheduling a prompt asks for confirmation here",
+			"Publish an owner-only local endpoint (omp automation) that can read and control this session's /loop and /schedule (interactive or RPC); starting a loop or scheduling a prompt asks for confirmation here",
 	},
 });

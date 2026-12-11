@@ -14,7 +14,11 @@ const NUMSTAT = [{ path: "src/a.ts", added: 1, removed: 0 }];
 let authStorage: AuthStorage | undefined;
 
 function mockModelResolution() {
-	vi.spyOn(sdkModule, "loadCliExtensionProviders").mockResolvedValue(undefined);
+	vi.spyOn(sdkModule, "loadCliExtensionProviders").mockResolvedValue({
+		extensions: [],
+		errors: [],
+		runtime: {} as never,
+	});
 	vi.spyOn(modelSelection, "resolvePrimaryModel").mockResolvedValue({
 		model: { name: "test-primary", provider: "test", id: "test" } as never,
 		apiKey: "test-key",

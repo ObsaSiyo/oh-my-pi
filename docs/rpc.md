@@ -154,7 +154,8 @@ Important edge behavior from runtime:
 - `{ id?, type: "get_state" }`
 - `{ id?, type: "set_fast_mode", enabled: boolean }`
 - `{ id?, type: "set_slow_mode", enabled: boolean }`
-- `{ id?, type: "goal", op: "get" | "create" | "resume" | "pause" | "drop", objective?: string, token_budget?: number }`
+- `{ id?, type: "goal", op: "get" | "create" | "replace" | "resume" | "pause" | "drop", objective?: string, token_budget?: number }` (`replace` swaps the active goal's objective, as `/goal set` does while a goal runs)
+- `{ id?, type: "loop_start", prompt: string, iterations?: number, durationMs?: number, while?: string, until?: string }`: exactly one bound; an optional `while`/`until` shell command gates each replay like `/loop --while|--until` (run with `loop.conditionTimeoutMs`; a stop or broken condition ends the loop with a `notice` frame, `source: "loop"`). `loop_status` reports it as `condition: { command, until }`.
 - `{ id?, type: "set_ask_dialog", enabled: boolean }`
 - `{ id?, type: "get_available_commands" }`
 - `{ id?, type: "get_entries", since?: string }`
@@ -225,6 +226,12 @@ The TypeScript client exposes `setCacheWarming(mode): Promise<CacheWarmingMode>`
 
 - `{ id?, type: "set_auto_retry", enabled: boolean }`
 - `{ id?, type: "abort_retry" }`
+
+### Automation endpoint
+
+- `{ id?, type: "set_automation", enabled: boolean }` → `data: { enabled }`
+
+Publishes (or withdraws) the local `omp automation` endpoint for this session, as `/automation on|off` does in the TUI; `automation.localEndpoint` turns it on at startup. Requests that need confirmation (`loop_start`, `schedule_add`, `queue_prompt`, `goal_set`, `goal_resume`) first go to `automation_request` extension handlers: the first `deny` refuses, an `allow` skips the prompt. Otherwise the client receives an `extension_ui_request` `confirm` (titled `Automation: …`, 120 s before it counts as a timeout) and must answer it. Every decision, and every extension dialog while the endpoint is on, is listed in automation `approvals`. Automation loops may carry `--while`/`--until` conditions; `goal_set` on an active goal replaces it after confirmation, as in the TUI.
 
 ### Bash
 
@@ -791,7 +798,7 @@ The corresponding `get_state` result reports the same computed state:
 
 ### `set_hook_events` payload
 
-`set_hook_events` forwards extension hook events (the `pi.on` events listed under "Subagent lifecycle" and after it in [extensions.md](./extensions.md), e.g. `subagent_start`, `job_end`, `todos_changed`, `loop_iteration`, `dialog_opened`) as unsolicited `{ "type": "hook_event", "event": { "type": ..., ... } }` frames. Off by default; `null` (or `[]`) turns it off. Unknown type names fail the command. The response echoes `{ types }`. `hook_event` frames are not session events, so `set_event_filter` never drops them. In RPC mode, `loop_iteration` comes from `loop_start` replays and `dialog_opened`/`dialog_closed` from the extension UI requests the host answers; `automation_request` never fires (RPC has no `omp automation` endpoint).
+`set_hook_events` forwards extension hook events (the `pi.on` events listed under "Subagent lifecycle" and after it in [extensions.md](./extensions.md), e.g. `subagent_start`, `job_end`, `todos_changed`, `loop_iteration`, `dialog_opened`) as unsolicited `{ "type": "hook_event", "event": { "type": ..., ... } }` frames. Off by default; `null` (or `[]`) turns it off. Unknown type names fail the command. The response echoes `{ types }`. `hook_event` frames are not session events, so `set_event_filter` never drops them. In RPC mode, `loop_iteration` comes from `loop_start` replays and `dialog_opened`/`dialog_closed` from the extension UI requests the host answers; `automation_request` fires for `omp automation` requests once `set_automation` has the endpoint on.
 
 ### `set_todos` payload
 

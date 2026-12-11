@@ -57,6 +57,33 @@ export function forwardRequestFrames<O extends SimpleStreamOptions>(
 	return hooks ? (withFrameForwarding(hooks.runner, purpose, model, options) as O) : options;
 }
 
+/**
+ * For non-streaming requests (native judgments): a callback emitting each parsed JSON response as
+ * one redacted `provider_frame` (`event: null`). `undefined` without hooks or `provider_frame` handlers.
+ */
+export function nativeFrameForwarder(
+	hooks: RequestHooks | undefined,
+	purpose: string,
+	model: { provider: string; id: string },
+): ((payload: unknown) => void) | undefined {
+	const runner = hooks?.runner;
+	if (!runner?.hasHandlers("provider_frame")) return undefined;
+	return payload => {
+		if (!runner.hasHandlers("provider_frame")) return;
+		void runner
+			.emit({
+				type: "provider_frame",
+				requestId: nextSideRequestId++,
+				provider: model.provider,
+				model: model.id,
+				event: null,
+				data: JSON.stringify(redactPayload(payload)),
+				purpose,
+			})
+			.catch(() => {});
+	};
+}
+
 function withFrameForwarding<O extends SimpleStreamOptions>(
 	runner: RequestHookRunner,
 	purpose: string,

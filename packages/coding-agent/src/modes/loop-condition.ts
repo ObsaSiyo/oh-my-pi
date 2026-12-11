@@ -19,6 +19,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { LoopConditionConfig } from "./view-model/status-line/loop";
 import type { BashResult } from "../exec/bash-executor";
 import { executeBash, sessionShellEnv } from "../exec/bash-executor";
+import type { SessionManager } from "../session/session-manager";
 import { TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { truncateToWidth } from "../utils/text-width";
 import { sanitizeStatusText } from "./view-model/chrome/shared";
@@ -151,4 +152,25 @@ export async function evaluateLoopCondition(
 		kind: "error",
 		message: `Loop condition ${quoteCommand(condition.command)} failed (${status})${detail}. Loop mode disabled.`,
 	};
+}
+
+/**
+ * Evaluate `condition` for the session `sessionManager` shows now: its cwd and transcript, with the
+ * condition shell dropped if that session is left mid-run. Shared by the TUI `/loop` and RPC `loop_start`.
+ */
+export function evaluateSessionLoopCondition(
+	condition: LoopConditionConfig,
+	sessionManager: Pick<SessionManager, "getSessionId" | "getCwd" | "getSessionFile">,
+	timeoutMs: number,
+	signal: AbortSignal,
+): Promise<LoopConditionVerdict> {
+	const sessionId = sessionManager.getSessionId();
+	return evaluateLoopCondition(condition, {
+		cwd: sessionManager.getCwd(),
+		timeoutMs,
+		signal,
+		sessionId,
+		sessionFile: sessionManager.getSessionFile(),
+		isSessionCurrent: () => sessionManager.getSessionId() === sessionId,
+	});
 }

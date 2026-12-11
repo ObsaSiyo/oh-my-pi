@@ -196,6 +196,8 @@ export interface NativeJudgeConnection {
 	/** Static headers attached to judgment requests (e.g. proxy routing, gateway auth). */
 	headers?: Record<string, string>;
 	fetch?: FetchImpl;
+	/** Called with each successful response's parsed JSON body (once per request or chunk), e.g. to trace it. */
+	onResponse?: (payload: unknown) => void;
 }
 
 export interface NativeJudgeOptions extends NativeJudgeConnection {
@@ -403,6 +405,7 @@ export class NativeJudge implements Judge {
 	readonly #apiKey: ApiKey;
 	readonly #headers: Record<string, string> | undefined;
 	readonly #fetch: FetchImpl;
+	readonly #onResponse: ((payload: unknown) => void) | undefined;
 	readonly #timeoutMs: number;
 	readonly #maxQuestions: number | undefined;
 	readonly #imageInput: JudgmentImageInput | undefined;
@@ -417,6 +420,7 @@ export class NativeJudge implements Judge {
 		this.model = options.model ?? typesafeModel();
 		this.#headers = options.headers;
 		this.#fetch = options.fetch ?? fetch;
+		this.#onResponse = options.onResponse;
 		this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		if (options.maxQuestions !== undefined && !(Number.isInteger(options.maxQuestions) && options.maxQuestions > 0)) {
 			throw new RangeError(`NativeJudge maxQuestions must be a positive integer, got ${options.maxQuestions}`);
@@ -622,7 +626,11 @@ export class NativeJudge implements Judge {
 				await Bun.sleep(backoffMs(attempt, undefined));
 				continue;
 			}
-			if (response.ok) return { payload: await response.json(), headers: response.headers };
+			if (response.ok) {
+				const payload: unknown = await response.json();
+				this.#onResponse?.(payload);
+				return { payload, headers: response.headers };
+			}
 			const text = await response.text();
 			const error = new JudgmentApiError(`${this.label} API error (${response.status}): ${text}`, response.status, {
 				headers: response.headers,

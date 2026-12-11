@@ -77,7 +77,7 @@
 			},
 			{
 				"name": "loop_start",
-				"doc": "Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.",
+				"doc": "Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive); at most one of `while`/`until`. Completed by the first submission's `prompt_result`.",
 				"params": "LoopStartParams",
 				"result": null,
 				"nullable": false,
@@ -645,6 +645,17 @@
 				"result": null,
 				"nullable": false,
 				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "set_automation",
+				"doc": "Publish or withdraw the local automation endpoint (`omp automation`); confirmations arrive as `confirm` UI requests.",
+				"params": "SetAutomationParams",
+				"result": "SetAutomationResult",
+				"nullable": false,
+				"unwrap": "enabled",
 				"timeoutMs": null,
 				"completion": null,
 				"clientOmit": []
@@ -2466,6 +2477,7 @@
 			"enum": [
 				"get",
 				"create",
+				"replace",
 				"resume",
 				"pause",
 				"drop"
@@ -4182,6 +4194,22 @@
 			],
 			"description": "Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms)."
 		},
+		"LoopCondition": {
+			"type": "object",
+			"properties": {
+				"command": {
+					"type": "string"
+				},
+				"until": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"command",
+				"until"
+			],
+			"description": "Shell command gating each loop replay; `until` continues while it exits 1, otherwise while it exits 0."
+		},
 		"LoopStatus": {
 			"type": "object",
 			"properties": {
@@ -4193,6 +4221,10 @@
 				},
 				"limit": {
 					"$ref": "#/$defs/LoopLimitStatus"
+				},
+				"condition": {
+					"$ref": "#/$defs/LoopCondition",
+					"description": "The loop's `while`/`until` gate."
 				}
 			},
 			"required": [
@@ -6941,6 +6973,14 @@
 				},
 				"durationMs": {
 					"type": "number"
+				},
+				"while": {
+					"type": "string",
+					"description": "Shell command run before each replay; the loop continues while it exits 0 (`/loop --while`)."
+				},
+				"until": {
+					"type": "string",
+					"description": "Shell command run before each replay; the loop continues while it exits 1 (`/loop --until`)."
 				}
 			},
 			"required": [
@@ -7644,6 +7684,28 @@
 			]
 		},
 		"SetAutoRetryParams": {
+			"type": "object",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"enabled"
+			]
+		},
+		"SetAutomationParams": {
+			"type": "object",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"enabled"
+			]
+		},
+		"SetAutomationResult": {
 			"type": "object",
 			"properties": {
 				"enabled": {

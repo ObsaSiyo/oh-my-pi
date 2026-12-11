@@ -98,8 +98,8 @@ _TODO_STATUS_VALUES: Final[frozenset[str]] = frozenset({"pending", "in_progress"
 _decode_todo_status = cast("Decoder[TodoStatus]", literal(_TODO_STATUS_VALUES))
 
 
-GoalOp: TypeAlias = Literal["get", "create", "resume", "pause", "drop"]
-_GOAL_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "create", "resume", "pause", "drop"})
+GoalOp: TypeAlias = Literal["get", "create", "replace", "resume", "pause", "drop"]
+_GOAL_OP_VALUES: Final[frozenset[str]] = frozenset({"get", "create", "replace", "resume", "pause", "drop"})
 _decode_goal_op = cast("Decoder[GoalOp]", literal(_GOAL_OP_VALUES))
 
 
@@ -1140,10 +1140,19 @@ class LoopLimitStatus:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class LoopCondition:
+    """Shell command gating each loop replay; `until` continues while it exits 1, otherwise while it exits 0."""
+    command: str
+    until: bool
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class LoopStatus:
     active: bool
     prompt: str | None = None
     limit: LoopLimitStatus | None = None
+    condition: LoopCondition | None = None
+    """The loop's `while`/`until` gate."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2759,12 +2768,21 @@ def parse_loop_limit_status(value: object, path: str = "LoopLimitStatus") -> Loo
     )
 
 
+def parse_loop_condition(value: object, path: str = "LoopCondition") -> LoopCondition:
+    payload = expect_object(value, path)
+    return LoopCondition(
+        command=required(payload, "command", decode_str, path),
+        until=required(payload, "until", decode_bool, path),
+    )
+
+
 def parse_loop_status(value: object, path: str = "LoopStatus") -> LoopStatus:
     payload = expect_object(value, path)
     return LoopStatus(
         active=required(payload, "active", decode_bool, path),
         prompt=optional(payload, "prompt", decode_str, path),
         limit=optional(payload, "limit", parse_loop_limit_status, path),
+        condition=optional(payload, "condition", parse_loop_condition, path),
     )
 
 
@@ -3805,14 +3823,18 @@ class WireClient:
         params["message"] = message
         return parse_promote_queued_message_result(self._command("promote_queued_message", params), "promote_queued_message")
 
-    def loop_start(self, prompt: str, *, iterations: int | None = None, duration_ms: float | None = None) -> None:
-        """Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`."""
+    def loop_start(self, prompt: str, *, iterations: int | None = None, duration_ms: float | None = None, while_: str | None = None, until: str | None = None) -> None:
+        """Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive); at most one of `while`/`until`. Completed by the first submission's `prompt_result`."""
         params: dict[str, object] = {}
         params["prompt"] = prompt
         if iterations is not None:
             params["iterations"] = iterations
         if duration_ms is not None:
             params["durationMs"] = duration_ms
+        if while_ is not None:
+            params["while"] = while_
+        if until is not None:
+            params["until"] = until
         self._command("loop_start", params)
 
     def loop_stop(self) -> None:
@@ -4116,6 +4138,12 @@ class WireClient:
         """Abort a pending auto-retry."""
         params: dict[str, object] = {}
         self._command("abort_retry", params)
+
+    def set_automation(self, enabled: bool) -> bool:
+        """Publish or withdraw the local automation endpoint (`omp automation`); confirmations arrive as `confirm` UI requests."""
+        params: dict[str, object] = {}
+        params["enabled"] = enabled
+        return required(expect_object(self._command("set_automation", params), "set_automation"), "enabled", decode_bool, "set_automation")
 
     def bash(self, command: str, *, exclude_from_context: bool | None = None) -> BashResult:
         """Run a shell command. Before excluding output, require ready.supportsBashExcludeFromContext to be true."""
@@ -4656,6 +4684,7 @@ __all__ = [
     "LogoutAccountConnection",
     "LogoutAccountLink",
     "LogoutResult",
+    "LoopCondition",
     "LoopLimitStatus",
     "LoopStatus",
     "ManualCompactionEndEvent",
@@ -4861,6 +4890,7 @@ __all__ = [
     "parse_logout_account_connection",
     "parse_logout_account_link",
     "parse_logout_result",
+    "parse_loop_condition",
     "parse_loop_limit_status",
     "parse_loop_status",
     "parse_manual_compaction_end_event",

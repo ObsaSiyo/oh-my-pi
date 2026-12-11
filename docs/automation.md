@@ -1,6 +1,6 @@
 # Automation: Local Prompt, Loop and Schedule Control
 
-`omp automation` sends prompts to, and reads and controls `/loop` and `/schedule` in, an interactive session you already have open, from another terminal on the same machine. Nothing leaves your machine: no relay, no network port.
+`omp automation` sends prompts to, and reads and controls `/loop` and `/schedule` in, an interactive session (or an RPC host that turned it on with `set_automation`) you already have open, from another terminal on the same machine. Nothing leaves your machine: no relay, no network port.
 
 ## Enable it
 
@@ -136,8 +136,8 @@ Requests that cannot be routed to a host, or that hit an ambiguous one, fail in 
 
 ## Limits
 
-- Only interactive sessions publish an endpoint. Print-mode and RPC runs do not.
-- RPC clients drive their own session through equivalent commands:
+- Interactive sessions publish an endpoint with `/automation on`; RPC hosts with the `set_automation` command (both honour `automation.localEndpoint`). In RPC, confirmations go to the client as `confirm` UI requests; loops with `--while`/`--until` and goal replacement behave as in the TUI. Print-mode runs do not publish one.
+- RPC clients can also drive their own session through equivalent commands:
   - queue with `follow_up`;
   - goals with `goal`;
   - schedules with `schedule_list`, `schedule_add` and `schedule_cancel` (prompts are delivered while the RPC process runs);

@@ -20,7 +20,7 @@ export const stateDefs = {
 		"`set_event_filter` projection: `delta` replaces the accumulated snapshots with the block a start/end event touches.",
 	),
 	TodoStatus: "'pending' | 'in_progress' | 'completed' | 'abandoned'",
-	GoalOp: "'get' | 'create' | 'resume' | 'pause' | 'drop'",
+	GoalOp: "'get' | 'create' | 'replace' | 'resume' | 'pause' | 'drop'",
 	GoalStatus: "'active' | 'paused' | 'budget-limited' | 'complete' | 'dropped'",
 	SlashCommandSource: "'builtin' | 'skill' | 'extension' | 'custom' | 'mcp_prompt' | 'file'",
 	SubagentSubscriptionLevel: doc(
@@ -495,5 +495,14 @@ export const stateDefs = {
 		},
 		"Iteration loops report `initial`/`remaining`; duration loops report `durationMs`/`deadlineMs` (epoch ms).",
 	),
-	LoopStatus: { active: "boolean", "prompt?": "string", "limit?": "LoopLimitStatus" },
+	LoopCondition: doc(
+		{ command: "string", until: "boolean" },
+		"Shell command gating each loop replay; `until` continues while it exits 1, otherwise while it exits 0.",
+	),
+	LoopStatus: {
+		active: "boolean",
+		"prompt?": "string",
+		"limit?": "LoopLimitStatus",
+		"condition?": doc("LoopCondition", "The loop's `while`/`until` gate."),
+	},
 } satisfies WireDefs;

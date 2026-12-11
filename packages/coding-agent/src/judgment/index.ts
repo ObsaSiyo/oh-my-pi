@@ -11,7 +11,12 @@
  * (the session ledger) and one `judgment` telemetry span, so a judgment backed
  * by a chat model is never billed again from its aggregated result.
  */
-import { admitHookedRequest, forwardRequestFrames, type RequestHooks } from "../session/request-hooks";
+import {
+	admitHookedRequest,
+	forwardRequestFrames,
+	nativeFrameForwarder,
+	type RequestHooks,
+} from "../session/request-hooks";
 import {
 	type AgentTelemetry,
 	type AgentTelemetryConfig,
@@ -833,7 +838,11 @@ export class ChainJudge implements Judge {
 		const apiKey = this.#deps.registry.resolver(model, this.#deps.sessionId);
 		if (isJudgmentApi(model.api)) {
 			const headers = await this.#deps.registry.resolveModelHeaders(model, signal);
-			const judge = createNativeJudge(model, { apiKey, headers });
+			const judge = createNativeJudge(model, {
+				apiKey,
+				headers,
+				onResponse: nativeFrameForwarder(this.#deps.requestHooks, "judgment", model),
+			});
 			const registry = this.#deps.registry;
 			return withCandidateSignal(
 				nativeJudge(

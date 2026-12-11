@@ -807,10 +807,15 @@ export class RpcClient {
 
 	/**
 	 * Start a bounded prompt loop (exactly one of `iterations` / `durationMs`); the prompt is submitted now and
-	 * replayed after each idle `agent_end` until the bound is spent.
+	 * replayed after each idle `agent_end` until the bound is spent. An optional `while`/`until` shell command
+	 * gates each replay, as `/loop --while|--until` does.
 	 */
-	async loopStart(prompt: string, bound: { iterations: number } | { durationMs: number }): Promise<void> {
-		this.#getData(await this.#send({ type: "loop_start", prompt, ...bound }));
+	async loopStart(
+		prompt: string,
+		bound: { iterations: number } | { durationMs: number },
+		condition?: { while: string } | { until: string },
+	): Promise<void> {
+		this.#getData(await this.#send({ type: "loop_start", prompt, ...bound, ...condition }));
 	}
 
 	/** Stop the active loop; the running turn is not aborted. */
@@ -1214,6 +1219,14 @@ export class RpcClient {
 	 */
 	async setAutoRetry(enabled: boolean): Promise<void> {
 		await this.#send({ type: "set_auto_retry", enabled });
+	}
+
+	/**
+	 * Publish or withdraw the local automation endpoint; returns whether it is now on.
+	 */
+	async setAutomation(enabled: boolean): Promise<boolean> {
+		const response = await this.#send({ type: "set_automation", enabled });
+		return this.#getData<{ enabled: boolean }>(response).enabled;
 	}
 
 	/**

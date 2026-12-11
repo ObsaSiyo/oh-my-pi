@@ -7,6 +7,7 @@ import { forwardProviderFrames, syncProviderFrameForwarding } from "../src/sdk";
 import { CostCapError } from "../src/session/cost-gate";
 import {
 	admitRequestThroughExtensions,
+	nativeFrameForwarder,
 	type RequestHooks,
 	withRequestHooks,
 	withRequestPurpose,
@@ -261,5 +262,56 @@ describe("title generation admission", () => {
 		);
 		const { hooks } = fakeHooks(false);
 		expect(await title(hooks)).toBe("Resolver Work");
+	});
+});
+
+describe("native judgment frames", () => {
+	const model = { provider: "typesafe", id: "jev" };
+
+	it("emits one redacted judgment frame per response while handled", async () => {
+		const events: Array<Record<string, unknown>> = [];
+		const hooks = {
+			runner: {
+				hasHandlers: (type: string) => type === "provider_frame",
+				emit: async (e: Record<string, unknown>) => void events.push(e),
+				emitRequestAdmission: async () => undefined,
+			},
+			spend: () => ({ spentUsd: 0, maxUsd: undefined }),
+		} as unknown as RequestHooks;
+		const onResponse = nativeFrameForwarder(hooks, "judgment", model);
+		expect(onResponse).toBeDefined();
+		onResponse?.({ answers: { q: true }, apiKey: "sk-ant-api03-SECRETSECRETSECRETSECRET" });
+		expect(events).toHaveLength(1);
+		const [frame] = events;
+		expect(frame).toMatchObject({
+			type: "provider_frame",
+			provider: "typesafe",
+			model: "jev",
+			event: null,
+			purpose: "judgment",
+		});
+		expect(frame.data as string).toContain('"answers"');
+		expect(frame.data as string).not.toContain("SECRETSECRET");
+	});
+
+	it("installs no callback without provider_frame handlers", () => {
+		const hooks = {
+			runner: { hasHandlers: () => false, emit: async () => {}, emitRequestAdmission: async () => undefined },
+			spend: () => ({ spentUsd: 0, maxUsd: undefined }),
+		} as unknown as RequestHooks;
+		expect(nativeFrameForwarder(hooks, "judgment", model)).toBeUndefined();
+		expect(nativeFrameForwarder(undefined, "judgment", model)).toBeUndefined();
+	});
+
+	it("NativeJudge reports each successful response once", async () => {
+		const payloads: unknown[] = [];
+		const judge = new ai.NativeJudge({
+			apiKey: "k",
+			baseUrl: "https://judge.invalid",
+			fetch: (async () => Response.json({ answers: { ok: true } })) as never,
+			onResponse: payload => payloads.push(payload),
+		});
+		await judge.judge({ questions: { ok: { type: "bool", question: "ok?" } } } as never).catch(() => {});
+		expect(payloads).toEqual([{ answers: { ok: true } }]);
 	});
 });

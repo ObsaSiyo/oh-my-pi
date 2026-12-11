@@ -17,7 +17,7 @@ import type { AgentSession, AgentSessionEvent } from "../../session/agent-sessio
 /** `goal.continuationModes` value that enables automatic continuation for RPC hosts. */
 export const RPC_GOAL_CONTINUATION_MODE = "rpc";
 
-export type RpcGoalOp = "get" | "create" | "resume" | "pause" | "drop";
+export type RpcGoalOp = "get" | "create" | "replace" | "resume" | "pause" | "drop";
 
 export interface RpcGoalCommand {
 	op: RpcGoalOp;
@@ -212,6 +212,8 @@ export class RpcGoalController {
 				return this.#state;
 			case "create":
 				return await this.#create(command);
+			case "replace":
+				return await this.#replace(command);
 			case "resume":
 				return await this.#resume();
 			case "pause":
@@ -256,6 +258,23 @@ export class RpcGoalController {
 			throw new Error("Resume or drop the paused goal before creating another.");
 		}
 		await this.#enter(() => this.#session.goalRuntime.createGoal({ objective, tokenBudget }));
+		return this.#state;
+	}
+
+	/** Swap the active goal's objective, as the TUI `/goal set` does while a goal runs; goal mode stays on. */
+	async #replace(command: RpcGoalCommand): Promise<RpcGoalResult> {
+		this.#assertCanEnter();
+		const objective = command.objective?.trim();
+		if (!objective) throw new Error("objective is required when op=replace");
+		if (!this.#session.getGoalModeState()?.enabled) throw new Error("No active goal to replace.");
+		const state = await this.#session.goalRuntime.replaceGoal({ objective, tokenBudget: command.token_budget });
+		this.#session.setGoalModeState(state);
+		this.#resetContinuation();
+		if (this.#session.isStreaming) {
+			await this.#session.sendGoalModeContext({ deliverAs: "steer" });
+			return this.#state;
+		}
+		this.#scheduleContinuation();
 		return this.#state;
 	}
 

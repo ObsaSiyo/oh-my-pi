@@ -589,6 +589,7 @@ describe("RpcGoalController continuation gate", () => {
 					return state;
 				},
 				createGoal: async ({ objective }: { objective: string }) => goalState(objective, "active", "g2"),
+				replaceGoal: async ({ objective }: { objective: string }) => goalState(objective, "active", "g3"),
 				resumeGoal: async () => goalState(state!.goal.objective),
 				pauseGoal: async () => {
 					if (state) state = goalState(state.goal.objective, "paused");
@@ -676,6 +677,19 @@ describe("RpcGoalController continuation gate", () => {
 			await controller.handle({ op });
 			expect([has("goal"), has("goaltest_late_tool")]).toEqual([goalTool, true]);
 		}
+	});
+
+	test("replace swaps the active goal and keeps goal mode's tool ownership", async () => {
+		const { session, controller, tools } = fakeSession();
+		session.setGoalModeState(undefined);
+		await controller.handle({ op: "create", objective: "first" });
+		const replaced = await controller.handle({ op: "replace", objective: "second" });
+		expect(session.getGoalModeState()?.goal.objective).toBe("second");
+		expect(replaced).toMatchObject({ state: { enabled: true } });
+		expect(tools()).toContain("goal");
+		// The goal tool goal mode added is still removed when the replaced goal ends.
+		await controller.handle({ op: "drop" });
+		expect(tools()).not.toContain("goal");
 	});
 
 	test("a continuation decided before the session closes is never admitted after it", async () => {

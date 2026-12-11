@@ -2045,11 +2045,12 @@ func (v *TodoStatus) UnmarshalJSON(data []byte) error {
 type GoalOp string
 
 const (
-	GoalOpGet    GoalOp = "get"
-	GoalOpCreate GoalOp = "create"
-	GoalOpResume GoalOp = "resume"
-	GoalOpPause  GoalOp = "pause"
-	GoalOpDrop   GoalOp = "drop"
+	GoalOpGet     GoalOp = "get"
+	GoalOpCreate  GoalOp = "create"
+	GoalOpReplace GoalOp = "replace"
+	GoalOpResume  GoalOp = "resume"
+	GoalOpPause   GoalOp = "pause"
+	GoalOpDrop    GoalOp = "drop"
 )
 
 func (v *GoalOp) UnmarshalJSON(data []byte) error {
@@ -2058,7 +2059,7 @@ func (v *GoalOp) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	switch value := GoalOp(s); value {
-	case GoalOpGet, GoalOpCreate, GoalOpResume, GoalOpPause, GoalOpDrop:
+	case GoalOpGet, GoalOpCreate, GoalOpReplace, GoalOpResume, GoalOpPause, GoalOpDrop:
 		*v = value
 		return nil
 	}
@@ -3948,10 +3949,34 @@ func (v *LoopLimitStatusKind) UnmarshalJSON(data []byte) error {
 	return unknownValue("LoopLimitStatusKind", s)
 }
 
+// Shell command gating each loop replay; `until` continues while it exits 1, otherwise while it exits 0.
+type LoopCondition struct {
+	Command string `json:"command"`
+	Until   bool   `json:"until"`
+}
+
+func (v *LoopCondition) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "LoopCondition", v.decodeFrom)
+}
+
+func (v *LoopCondition) decodeFrom(raw map[string]json.RawMessage) error {
+	var out LoopCondition
+	d := fieldDecoder{raw: raw, owner: "LoopCondition"}
+	d.required("command", &out.Command)
+	d.required("until", &out.Until)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type LoopStatus struct {
 	Active bool             `json:"active"`
 	Prompt *string          `json:"prompt,omitempty"`
 	Limit  *LoopLimitStatus `json:"limit,omitempty"`
+	// The loop's `while`/`until` gate.
+	Condition *LoopCondition `json:"condition,omitempty"`
 }
 
 func (v *LoopStatus) UnmarshalJSON(data []byte) error {
@@ -3964,6 +3989,7 @@ func (v *LoopStatus) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("active", &out.Active)
 	d.optional("prompt", &out.Prompt)
 	d.optional("limit", &out.Limit)
+	d.optional("condition", &out.Condition)
 	if d.err != nil {
 		return d.err
 	}
@@ -8273,6 +8299,25 @@ func (v *SetCacheWarmingResult) decodeFrom(raw map[string]json.RawMessage) error
 	return nil
 }
 
+type SetAutomationResult struct {
+	Enabled bool `json:"enabled"`
+}
+
+func (v *SetAutomationResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SetAutomationResult", v.decodeFrom)
+}
+
+func (v *SetAutomationResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SetAutomationResult
+	d := fieldDecoder{raw: raw, owner: "SetAutomationResult"}
+	d.required("enabled", &out.Enabled)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type GetSessionLeaseResult struct {
 	Held    []string `json:"held"`
 	Unknown []string `json:"unknown"`
@@ -8625,9 +8670,13 @@ type LoopStartCommand struct {
 	Prompt     string   `json:"prompt"`
 	Iterations *int64   `json:"iterations,omitempty"`
 	DurationMs *float64 `json:"durationMs,omitempty"`
+	// Shell command run before each replay; the loop continues while it exits 0 (`/loop --while`).
+	While *string `json:"while,omitempty"`
+	// Shell command run before each replay; the loop continues while it exits 1 (`/loop --until`).
+	Until *string `json:"until,omitempty"`
 }
 
-// LoopStart sends "loop_start": Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.
+// LoopStart sends "loop_start": Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive); at most one of `while`/`until`. Completed by the first submission's `prompt_result`.
 // Its work completes later with a prompt_result frame carrying the request id (see WithRequestID).
 func (c Commands) LoopStart(ctx context.Context, p LoopStartCommand) error {
 	return c.call(ctx, "loop_start", p, 0, nil)
@@ -9139,6 +9188,18 @@ func (c Commands) SetAutoRetry(ctx context.Context, p SetAutoRetryCommand) error
 // AbortRetry sends "abort_retry": Abort a pending auto-retry.
 func (c Commands) AbortRetry(ctx context.Context) error {
 	return c.call(ctx, "abort_retry", nil, 0, nil)
+}
+
+// SetAutomationCommand holds the parameters of "set_automation".
+type SetAutomationCommand struct {
+	Enabled bool `json:"enabled"`
+}
+
+// SetAutomation sends "set_automation": Publish or withdraw the local automation endpoint (`omp automation`); confirmations arrive as `confirm` UI requests.
+func (c Commands) SetAutomation(ctx context.Context, p SetAutomationCommand) (bool, error) {
+	var out SetAutomationResult
+	err := c.call(ctx, "set_automation", p, 0, &out)
+	return out.Enabled, err
 }
 
 // BashCommand holds the parameters of "bash".

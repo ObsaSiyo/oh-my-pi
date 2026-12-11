@@ -61,8 +61,20 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 	{
 		name: "loop_start",
-		doc: "Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive). Completed by the first submission's `prompt_result`.",
-		params: { prompt: "string", "iterations?": "number.integer", "durationMs?": "number" },
+		doc: "Start a bounded prompt loop: submits `prompt` now and replays it after each idle `agent_end` until the bound is spent. Exactly one of `iterations` or `durationMs` (positive); at most one of `while`/`until`. Completed by the first submission's `prompt_result`.",
+		params: {
+			prompt: "string",
+			"iterations?": "number.integer",
+			"durationMs?": "number",
+			"while?": doc(
+				"string",
+				"Shell command run before each replay; the loop continues while it exits 0 (`/loop --while`).",
+			),
+			"until?": doc(
+				"string",
+				"Shell command run before each replay; the loop continues while it exits 1 (`/loop --until`).",
+			),
+		},
 		completion: "prompt_result",
 	},
 	{ name: "loop_stop", doc: "Stop the active loop; the running turn continues but is not replayed." },
@@ -324,6 +336,13 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 	},
 	{ name: "set_auto_retry", doc: "Enable or disable auto-retry.", params: { enabled: "boolean" } },
 	{ name: "abort_retry", doc: "Abort a pending auto-retry." },
+	{
+		name: "set_automation",
+		doc: "Publish or withdraw the local automation endpoint (`omp automation`); confirmations arrive as `confirm` UI requests.",
+		params: { enabled: "boolean" },
+		result: { enabled: "boolean" },
+		unwrap: "enabled",
+	},
 	{
 		name: "bash",
 		doc: "Run a shell command. Before excluding output, require ready.supportsBashExcludeFromContext to be true.",

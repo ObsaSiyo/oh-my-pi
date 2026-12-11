@@ -34,7 +34,11 @@ describe("agentic commit model routing", () => {
 		vi.spyOn(ModelRegistry.prototype, "refresh").mockResolvedValue(undefined);
 		vi.spyOn(sdkModule, "discoverAuthStorage").mockResolvedValue(authStorage);
 		vi.spyOn(sdkModule, "discoverContextFiles").mockResolvedValue([]);
-		vi.spyOn(sdkModule, "loadCliExtensionProviders").mockResolvedValue(undefined);
+		vi.spyOn(sdkModule, "loadCliExtensionProviders").mockResolvedValue({
+			extensions: [],
+			errors: [],
+			runtime: {} as never,
+		});
 		vi.spyOn(modelSelection, "resolvePrimaryModel").mockResolvedValue({
 			model: primaryModel,
 			apiKey: "primary-key",

@@ -1,5 +1,5 @@
 /**
- * Local automation endpoint for an interactive session.
+ * Local automation endpoint for an interactive or RPC session.
  *
  * With `automation.localEndpoint` enabled, an interactive host publishes a
  * private IPC endpoint (Unix domain socket on POSIX, named pipe on Windows)
