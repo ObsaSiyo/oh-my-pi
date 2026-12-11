@@ -362,6 +362,7 @@ export const stateDefs = {
 		),
 	},
 	BudgetPeriod: { start: "string", "end?": "string" },
+	CostExclusion: "'external-commands' | 'unmetered-providers' | 'charges-outside-omp'",
 	BudgetSnapshot: doc(
 		{
 			workflowId: "string",
@@ -373,10 +374,13 @@ export const stateDefs = {
 			measured: "number",
 			estimated: "number",
 			unknown: doc("number.integer", "Operations settled without a measured or estimated amount."),
+			partial: doc("number.integer", "Operations settled from an aborted or failed stream's reported usage."),
+			overrun: doc("number", "Settled spend beyond the operations' reservations, late settlements included."),
 			remaining: "number",
 			provenance: "'provider-measured' | 'estimate' | 'unknown'",
 			status: doc("'active' | 'stopped' | 'closed' | 'unknown'", "`stopped`: admission ended on cost."),
 			"stopReason?": "string",
+			exclusions: doc("CostExclusion[]", "Spend the totals never include."),
 		},
 		"The linked workflow budget, from its envelope and ledger.",
 	),

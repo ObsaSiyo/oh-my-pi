@@ -3376,6 +3376,27 @@ func (v *BudgetPeriod) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type CostExclusion string
+
+const (
+	CostExclusionExternalCommands   CostExclusion = "external-commands"
+	CostExclusionUnmeteredProviders CostExclusion = "unmetered-providers"
+	CostExclusionChargesOutsideOmp  CostExclusion = "charges-outside-omp"
+)
+
+func (v *CostExclusion) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "CostExclusion")
+	if err != nil {
+		return err
+	}
+	switch value := CostExclusion(s); value {
+	case CostExclusionExternalCommands, CostExclusionUnmeteredProviders, CostExclusionChargesOutsideOmp:
+		*v = value
+		return nil
+	}
+	return unknownValue("CostExclusion", s)
+}
+
 // The linked workflow budget, from its envelope and ledger.
 type BudgetSnapshot struct {
 	WorkflowID string               `json:"workflowId"`
@@ -3387,12 +3408,18 @@ type BudgetSnapshot struct {
 	Measured   float64              `json:"measured"`
 	Estimated  float64              `json:"estimated"`
 	// Operations settled without a measured or estimated amount.
-	Unknown    int64                    `json:"unknown"`
+	Unknown int64 `json:"unknown"`
+	// Operations settled from an aborted or failed stream's reported usage.
+	Partial int64 `json:"partial"`
+	// Settled spend beyond the operations' reservations, late settlements included.
+	Overrun    float64                  `json:"overrun"`
 	Remaining  float64                  `json:"remaining"`
 	Provenance BudgetSnapshotProvenance `json:"provenance"`
 	// `stopped`: admission ended on cost.
-	Status     BudgetSnapshotStatus `json:"status"`
-	StopReason *string              `json:"stopReason,omitempty"`
+	Status BudgetSnapshotStatus `json:"status"`
+	// Spend the totals never include.
+	Exclusions []CostExclusion `json:"exclusions"`
+	StopReason *string         `json:"stopReason,omitempty"`
 }
 
 func (v *BudgetSnapshot) UnmarshalJSON(data []byte) error {
@@ -3411,9 +3438,12 @@ func (v *BudgetSnapshot) decodeFrom(raw map[string]json.RawMessage) error {
 	d.required("measured", &out.Measured)
 	d.required("estimated", &out.Estimated)
 	d.required("unknown", &out.Unknown)
+	d.required("partial", &out.Partial)
+	d.required("overrun", &out.Overrun)
 	d.required("remaining", &out.Remaining)
 	d.required("provenance", &out.Provenance)
 	d.required("status", &out.Status)
+	d.required("exclusions", &out.Exclusions)
 	d.optional("stopReason", &out.StopReason)
 	if d.err != nil {
 		return d.err

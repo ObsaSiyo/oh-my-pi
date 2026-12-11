@@ -26,6 +26,8 @@ export type LedgerEntry =
 			overrun: number;
 			/** Rates that priced the amount; absent on legacy rows. Never re-priced on read. */
 			price?: KnownPriceIdentity | "unknown";
+			/** Settled from an aborted or failed stream's reported usage. */
+			partial?: true;
 	  } & LedgerAttribution)
 	| { kind: "release"; operationId: string; at: string };
 
@@ -35,6 +37,8 @@ export interface LedgerBalance {
 	measured: number;
 	estimated: number;
 	unknownOps: number;
+	/** Settlements from aborted or failed streams. */
+	partialOps: number;
 	overrun: number;
 	remaining: number;
 	openOperations: string[];
@@ -115,6 +119,7 @@ export class BudgetLedger {
 		let measured = 0;
 		let estimated = 0;
 		let unknownOps = 0;
+		let partialOps = 0;
 		let overrun = 0;
 		for (const e of await this.entries()) {
 			if (e.kind === "reserve") {
@@ -123,6 +128,7 @@ export class BudgetLedger {
 			}
 			open.delete(e.operationId);
 			if (e.kind === "release") continue;
+			if (e.partial) partialOps++;
 			overrun += e.overrun;
 			if (e.provenance === "provider-measured") measured += e.amount;
 			else if (e.provenance === "estimate" || e.provenance === "catalog-estimate") estimated += e.amount;
@@ -136,6 +142,7 @@ export class BudgetLedger {
 			measured,
 			estimated,
 			unknownOps,
+			partialOps,
 			overrun,
 			remaining: ceiling - reserved - measured - estimated,
 			openOperations: [...open.keys()],

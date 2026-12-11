@@ -369,6 +369,7 @@ export class WorkflowGate implements CostGateApi {
 			at: new Date().toISOString(),
 			overrun: Math.max(0, amount - (reserved?.amount ?? 0)),
 			price: price.known ? price : "unknown",
+			...(usage?.partial ? { partial: true as const } : {}),
 			...(reserved?.channel
 				? attribution({
 						channel: reserved.channel,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { COST_EXCLUSIONS } from "../../src/budget/visibility";
 import { appendBotEvent, openBotStore, readBotEvents, setBotsRoot } from "../../src/durable/store";
 import { nextRoutineFire, statusRows, type SurfaceDeps } from "../../src/durable/surfaces";
 import { openWakeQueue } from "../../src/durable/wakes";
@@ -39,6 +40,9 @@ beforeEach(async () => {
 			remaining: 7,
 			provenance: "provider-measured",
 			status: "active",
+			partial: 0,
+			overrun: 0,
+			exclusions: [...COST_EXCLUSIONS],
 		}),
 	};
 });

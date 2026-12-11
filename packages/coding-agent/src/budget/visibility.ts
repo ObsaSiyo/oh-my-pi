@@ -8,6 +8,13 @@ import { type BudgetScope, type BudgetUnit, budgetsDir, readEnvelope } from "./e
 import { emitBudgetEvent } from "./events";
 import { BudgetLedger } from "./ledger";
 
+/**
+ * Spend no omp ledger observes, attached to every report: external commands (tools, scripts),
+ * providers that report no charge, and charges made outside omp.
+ */
+export const COST_EXCLUSIONS = ["external-commands", "unmetered-providers", "charges-outside-omp"] as const;
+export type CostExclusion = (typeof COST_EXCLUSIONS)[number];
+
 /** `stopped`: admission ended on cost (never reported as `completed`). */
 export type BudgetSnapshotStatus = "active" | "stopped" | "closed" | "unknown";
 
@@ -22,11 +29,17 @@ export interface BudgetSnapshot {
 	estimated: number;
 	/** Operations settled without a measured or estimated amount. */
 	unknown: number;
+	/** Operations settled from an aborted or failed stream's reported usage. */
+	partial: number;
+	/** Settled spend beyond the operations' reservations, late settlements included. */
+	overrun: number;
 	remaining: number;
 	/** Aggregate label; catalog-priced amounts count as `estimate`. */
 	provenance: Exclude<Provenance, "catalog-estimate">;
 	status: BudgetSnapshotStatus;
 	stopReason?: string;
+	/** What the totals never include ({@link COST_EXCLUSIONS}). */
+	exclusions: CostExclusion[];
 }
 
 export async function budgetSnapshot(workflowId: string, dir: string = budgetsDir()): Promise<BudgetSnapshot> {
@@ -45,9 +58,12 @@ export async function budgetSnapshot(workflowId: string, dir: string = budgetsDi
 		measured: balance.measured,
 		estimated: balance.estimated,
 		unknown: balance.unknownOps,
+		partial: balance.partialOps,
+		overrun: balance.overrun,
 		remaining: balance.remaining,
 		provenance,
 		status: "unknown",
+		exclusions: [...COST_EXCLUSIONS],
 	};
 	if (read.state === "unknown") {
 		snapshot.stopReason = `budget_${read.reason}`;
@@ -85,8 +101,9 @@ export function describeBudgetSnapshot(s: BudgetSnapshot): string {
 	const lines = [
 		`Budget ${s.workflowId}: ${s.status}${s.stopReason ? ` (${s.stopReason})` : ""}`,
 		`  ceiling ${s.ceiling} ${unit}, remaining ${s.remaining} ${unit}`,
-		`  reserved ${s.reserved}, measured ${s.measured}, estimated ${s.estimated}, unknown ops ${s.unknown}`,
+		`  reserved ${s.reserved}, measured ${s.measured}, estimated ${s.estimated}, unknown ops ${s.unknown}, partial ops ${s.partial}, overrun ${s.overrun}`,
 		`  provenance ${s.provenance}${s.scope ? `, scope ${s.scope}` : ""}${s.period ? `, from ${s.period.start}${s.period.end ? ` to ${s.period.end}` : ""}` : ""}`,
+		`  excludes ${s.exclusions.join(", ")}`,
 	];
 	return lines.join("\n");
 }

@@ -45,11 +45,14 @@ export type RequestOptions = Parameters<StreamFn>[2];
 export interface MeasuredUsage {
 	readonly usd: number;
 	readonly tokens: number;
+	/** The stream was aborted or failed: the usage is whatever the provider reported before it ended. */
+	readonly partial?: true;
 }
 
-/** Provider-measured usage of `message`. */
+/** Provider-measured usage of `message`; an aborted or failed stream's usage is labeled `partial`. */
 export function measuredUsage(message: AssistantMessage): MeasuredUsage {
-	return { usd: message.usage.cost.total, tokens: message.usage.totalTokens };
+	const usage = { usd: message.usage.cost.total, tokens: message.usage.totalTokens };
+	return message.stopReason === "aborted" || message.stopReason === "error" ? { ...usage, partial: true } : usage;
 }
 
 /** A request admitted against a reservation; {@link settle} closes it with measured usage (`undefined` when none). */

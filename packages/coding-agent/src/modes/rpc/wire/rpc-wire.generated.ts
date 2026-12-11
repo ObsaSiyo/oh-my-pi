@@ -772,6 +772,8 @@ export interface BudgetPeriod {
 	end?: string;
 }
 
+export type CostExclusion = "external-commands" | "unmetered-providers" | "charges-outside-omp";
+
 /** The linked workflow budget, from its envelope and ledger. */
 export interface BudgetSnapshot {
 	workflowId: string;
@@ -784,10 +786,16 @@ export interface BudgetSnapshot {
 	estimated: number;
 	/** Operations settled without a measured or estimated amount. */
 	unknown: number;
+	/** Operations settled from an aborted or failed stream's reported usage. */
+	partial: number;
+	/** Settled spend beyond the operations' reservations, late settlements included. */
+	overrun: number;
 	remaining: number;
 	provenance: "provider-measured" | "estimate" | "unknown";
 	/** `stopped`: admission ended on cost. */
 	status: "active" | "stopped" | "closed" | "unknown";
+	/** Spend the totals never include. */
+	exclusions: CostExclusion[];
 	stopReason?: string;
 }
 

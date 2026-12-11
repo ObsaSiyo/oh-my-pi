@@ -24,6 +24,9 @@ it("shows the linked workflow's budget segment under the default status line", a
 		remaining: 3.8,
 		provenance: "provider-measured",
 		status: "active",
+		partial: 0,
+		overrun: 0,
+		exclusions: [...visibility.COST_EXCLUSIONS],
 	});
 	const session = statusSession({ sessionManager: { getWorkflowId: () => "wf-live" } });
 	const line = statusLine(session);

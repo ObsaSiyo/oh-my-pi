@@ -3529,6 +3529,27 @@ pub struct BudgetPeriod {
 	pub end: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CostExclusion {
+	#[serde(rename = "external-commands")]
+	ExternalCommands,
+	#[serde(rename = "unmetered-providers")]
+	UnmeteredProviders,
+	#[serde(rename = "charges-outside-omp")]
+	ChargesOutsideOmp,
+}
+
+impl CostExclusion {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ExternalCommands => "external-commands",
+			Self::UnmeteredProviders => "unmetered-providers",
+			Self::ChargesOutsideOmp => "charges-outside-omp",
+		}
+	}
+}
+
 /// The linked workflow budget, from its envelope and ledger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetSnapshot {
@@ -3546,10 +3567,16 @@ pub struct BudgetSnapshot {
 	pub estimated: f64,
 	/// Operations settled without a measured or estimated amount.
 	pub unknown: i64,
+	/// Operations settled from an aborted or failed stream's reported usage.
+	pub partial: i64,
+	/// Settled spend beyond the operations' reservations, late settlements included.
+	pub overrun: f64,
 	pub remaining: f64,
 	pub provenance: BudgetSnapshotProvenance,
 	/// `stopped`: admission ended on cost.
 	pub status: BudgetSnapshotStatus,
+	/// Spend the totals never include.
+	pub exclusions: Vec<CostExclusion>,
 	#[serde(rename = "stopReason", default, skip_serializing_if = "Option::is_none")]
 	pub stop_reason: Option<String>,
 }

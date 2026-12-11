@@ -3647,6 +3647,14 @@
 				"start"
 			]
 		},
+		"CostExclusion": {
+			"enum": [
+				"external-commands",
+				"unmetered-providers",
+				"charges-outside-omp"
+			],
+			"type": "string"
+		},
 		"BudgetSnapshot": {
 			"type": "object",
 			"properties": {
@@ -3708,6 +3716,14 @@
 					"type": "integer",
 					"description": "Operations settled without a measured or estimated amount."
 				},
+				"partial": {
+					"type": "integer",
+					"description": "Operations settled from an aborted or failed stream's reported usage."
+				},
+				"overrun": {
+					"type": "number",
+					"description": "Settled spend beyond the operations' reservations, late settlements included."
+				},
 				"remaining": {
 					"type": "number"
 				},
@@ -3729,6 +3745,13 @@
 					"type": "string",
 					"description": "`stopped`: admission ended on cost."
 				},
+				"exclusions": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/CostExclusion"
+					},
+					"description": "Spend the totals never include."
+				},
 				"stopReason": {
 					"type": "string"
 				}
@@ -3743,9 +3766,12 @@
 				"measured",
 				"estimated",
 				"unknown",
+				"partial",
+				"overrun",
 				"remaining",
 				"provenance",
-				"status"
+				"status",
+				"exclusions"
 			],
 			"description": "The linked workflow budget, from its envelope and ledger."
 		},

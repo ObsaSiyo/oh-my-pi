@@ -135,6 +135,11 @@ _SLOW_MODE_SCOPE_VALUES: Final[frozenset[str]] = frozenset({"session", "global"}
 _decode_slow_mode_scope = cast("Decoder[SlowModeScope]", literal(_SLOW_MODE_SCOPE_VALUES))
 
 
+CostExclusion: TypeAlias = Literal["external-commands", "unmetered-providers", "charges-outside-omp"]
+_COST_EXCLUSION_VALUES: Final[frozenset[str]] = frozenset({"external-commands", "unmetered-providers", "charges-outside-omp"})
+_decode_cost_exclusion = cast("Decoder[CostExclusion]", literal(_COST_EXCLUSION_VALUES))
+
+
 BtwStatus: TypeAlias = Literal["running", "complete", "cancelled", "error", "interrupted"]
 """Side-question turn lifecycle; `interrupted` marks a turn whose process died while it ran."""
 _BTW_STATUS_VALUES: Final[frozenset[str]] = frozenset({"running", "complete", "cancelled", "error", "interrupted"})
@@ -968,10 +973,16 @@ class BudgetSnapshot:
     estimated: float
     unknown: int
     """Operations settled without a measured or estimated amount."""
+    partial: int
+    """Operations settled from an aborted or failed stream's reported usage."""
+    overrun: float
+    """Settled spend beyond the operations' reservations, late settlements included."""
     remaining: float
     provenance: Literal["provider-measured", "estimate", "unknown"]
     status: Literal["active", "stopped", "closed", "unknown"]
     """`stopped`: admission ended on cost."""
+    exclusions: tuple[CostExclusion, ...]
+    """Spend the totals never include."""
     stop_reason: str | None = None
 
 
@@ -2607,9 +2618,12 @@ def parse_budget_snapshot(value: object, path: str = "BudgetSnapshot") -> Budget
         measured=required(payload, "measured", decode_float, path),
         estimated=required(payload, "estimated", decode_float, path),
         unknown=required(payload, "unknown", decode_int, path),
+        partial=required(payload, "partial", decode_int, path),
+        overrun=required(payload, "overrun", decode_float, path),
         remaining=required(payload, "remaining", decode_float, path),
         provenance=required(payload, "provenance", cast('Decoder[Literal["provider-measured", "estimate", "unknown"]]', literal(frozenset({"provider-measured", "estimate", "unknown"}))), path),
         status=required(payload, "status", cast('Decoder[Literal["active", "stopped", "closed", "unknown"]]', literal(frozenset({"active", "stopped", "closed", "unknown"}))), path),
+        exclusions=required(payload, "exclusions", array(_decode_cost_exclusion), path),
         stop_reason=optional(payload, "stopReason", decode_str, path),
     )
 
@@ -4700,6 +4714,7 @@ __all__ = [
     "ConfiguredThinkingLevel",
     "ConfirmUiRequest",
     "ContextUsage",
+    "CostExclusion",
     "CustomMessage",
     "DeveloperMessage",
     "DictationEndEvent",
