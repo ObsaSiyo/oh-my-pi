@@ -301,10 +301,13 @@ export class WorkflowGate implements CostGateApi {
 						`no reliable upper bound in ${envelope.unit} (unknown model price or max output); a budget decision is required.`,
 					);
 				}
-				const balance = await ledger.balance(envelope.ceiling);
-				const committed = envelope.ceiling - balance.remaining;
-				const admissible = balance.remaining - envelope.ceiling * this.#headroom;
-				if (amount > admissible) {
+				const estimate = envelopePreflight(
+					envelope,
+					amount,
+					await ledger.balance(envelope.ceiling),
+					this.#headroom,
+				);
+				if (!estimate.fits) {
 					return refuse(
 						`reserving ${amount} ${envelope.unit} with ${estimate.concurrent} reserved by concurrent operations exceeds the admissible ${estimate.admissible} of ${envelope.ceiling} (headroom ${this.#headroom * 100}% kept back).`,
 						estimate.concurrent + estimate.settled,
@@ -381,6 +384,30 @@ export class WorkflowGate implements CostGateApi {
 			amount,
 			reason: provenance,
 		});
+	}
+
+	/**
+	 * The request's {@link requestReservation} plus the open reservations of concurrent operations,
+	 * compared with the linked workflow's approved envelope (the comparison {@link reserve} admits by).
+	 * `undefined` without a known envelope. The reactive `session.maxCost` cap is not consulted.
+	 */
+	async preflightEstimate(
+		model: Model,
+		context: RequestContext,
+		options?: RequestOptions,
+	): Promise<PreflightEstimate | undefined> {
+		const workflowId = this.#workflowId();
+		if (workflowId === undefined) return undefined;
+		const read = await readEnvelope(workflowId, this.#dir);
+		if (read.state !== "known") return undefined;
+		const envelope = read.envelope;
+		const balance = await new BudgetLedger(workflowId, this.#dir).balance(envelope.ceiling);
+		return envelopePreflight(
+			envelope,
+			boundFor(envelope.unit, requestReservation(model, context, options)),
+			balance,
+			this.#headroom,
+		);
 	}
 
 	/**

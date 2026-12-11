@@ -177,6 +177,23 @@ describe("PromptScheduler", () => {
 		expect(delivered).toEqual(["hello"]);
 	});
 
+	it("reports a refused or failed due prompt as dropped once, never delivered or retried", async () => {
+		const outcomes: string[] = [];
+		const { scheduler, delivered, advance } = fakeScheduler(prompt =>
+			prompt.text === "refused" ? "refused" : "failed",
+		);
+		scheduler.onEvent(event =>
+			outcomes.push(event.kind === "dropped" ? `${event.reason}:${event.prompt.text}` : event.kind),
+		);
+		scheduler.start();
+		scheduler.add("refused", MIN);
+		scheduler.add("broken", 2 * MIN);
+		await advance(2 * MIN + BUSY_RETRY_MS * 3);
+		expect(delivered).toEqual([]);
+		expect(outcomes).toEqual(["added", "added", "refused:refused", "failed:broken"]);
+		expect(scheduler.prompts).toEqual([]);
+	});
+
 	it("never sends a cancelled prompt", async () => {
 		const { scheduler, delivered, advance, persisted } = fakeScheduler(() => "done");
 		scheduler.start();

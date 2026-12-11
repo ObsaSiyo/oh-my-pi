@@ -10,7 +10,13 @@ import { isAdmissionOpen } from "./decisions";
 import { budgetsDir, readEnvelope } from "./envelope-store";
 import { emitBudgetEvent } from "./events";
 import { BudgetLedger } from "./ledger";
-import { boundFor, DEFAULT_WORKFLOW_HEADROOM, type UpperBound, WORKFLOW_ENVELOPE_GATE } from "./workflow-gate";
+import {
+	boundFor,
+	DEFAULT_WORKFLOW_HEADROOM,
+	envelopePreflight,
+	type UpperBound,
+	WORKFLOW_ENVELOPE_GATE,
+} from "./workflow-gate";
 
 /** Gates in evaluation order. */
 export const ADMISSION_GATES = [

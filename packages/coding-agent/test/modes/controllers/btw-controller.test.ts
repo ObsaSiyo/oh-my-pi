@@ -943,7 +943,11 @@ describe("BtwController inject", () => {
 		let reclaimed: boolean | undefined;
 		const prompt = vi.fn<InjectPrompt>(async text => {
 			// The session hands a dropped prompt to its drop handler, then rejects (`throwOnDrop`).
-			reclaimed = controller.reclaimDroppedPrompt({ text, reason: "Session cost cap reached" });
+			reclaimed = controller.reclaimDroppedPrompt({
+				text,
+				lifecycle: "dropped",
+				reason: "Session cost cap reached",
+			});
 			throw new Error("Prompt dropped before provider dispatch.");
 		});
 		const { ctx, controller } = await steer({ prompt });
