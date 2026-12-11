@@ -409,6 +409,45 @@ export const stateDefs = {
 		},
 		"The linked workflow budget, from its envelope and ledger.",
 	),
+	TokenReport: doc(
+		{
+			"input?": "number",
+			"output?": "number",
+			"reasoning?": doc("number", "Subset of `output`."),
+			"cacheRead?": "number",
+			"cacheWrite?": "number",
+		},
+		"Provider-reported tokens; an absent field is unknown, never zero.",
+	),
+	TokenTotals: { input: "number", output: "number", reasoning: "number", cacheRead: "number", cacheWrite: "number" },
+	TokenField: "'input' | 'output' | 'reasoning' | 'cacheRead' | 'cacheWrite'",
+	EstimateUncertainty: "'no-tokenizer' | 'images' | 'opaque-replay'",
+	TokenUsageReport: doc(
+		{
+			scope: "'session' | 'workflow' | 'child-group'",
+			id: "string",
+			measuredOps: "number.integer",
+			unknownOps: doc("number.integer", "Settled operations with no provider token report."),
+			totals: "TokenTotals",
+			unknownFields: doc("TokenField[]", "Fields some measured operation did not report; their totals are lower bounds."),
+			billable: doc("number", "Input + output + cache write (cache reads excluded)."),
+			provenance: "'provider-measured' | 'unknown'",
+		},
+		"Reported token usage of a session or its workflow; never an estimate.",
+	),
+	TokenDecision: doc(
+		{
+			decision: "'allowed' | 'blocked'",
+			reason: "string",
+			"remaining?": "number",
+			uncertainty: "EstimateUncertainty[]",
+		},
+		"Whether an estimated next request may proceed under a token envelope.",
+	),
+	TokenUsageResult: {
+		usage: "TokenUsageReport",
+		"decision?": doc("TokenDecision", "Present when `nextRequestTokens` was given."),
+	},
 	ScheduledPromptInfo: { id: "number", text: "string", dueAt: doc("number", "Epoch milliseconds.") },
 	SpendTotals: doc({ cost: "number", tokens: "number" }, "Dollars and tokens (input + output + cache write)."),
 	SessionStats: {

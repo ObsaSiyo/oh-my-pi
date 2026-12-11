@@ -705,6 +705,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_token_usage",
+				"doc": "Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts.",
+				"params": "GetTokenUsageParams",
+				"result": "TokenUsageResult",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_session_lease",
 				"doc": "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
 				"params": "GetSessionLeaseParams",
@@ -3931,6 +3942,173 @@
 				"exclusions"
 			],
 			"description": "The linked workflow budget, from its envelope and ledger."
+		},
+		"TokenReport": {
+			"type": "object",
+			"properties": {
+				"input": {
+					"type": "number"
+				},
+				"output": {
+					"type": "number"
+				},
+				"reasoning": {
+					"type": "number",
+					"description": "Subset of `output`."
+				},
+				"cacheRead": {
+					"type": "number"
+				},
+				"cacheWrite": {
+					"type": "number"
+				}
+			},
+			"description": "Provider-reported tokens; an absent field is unknown, never zero."
+		},
+		"TokenTotals": {
+			"type": "object",
+			"properties": {
+				"input": {
+					"type": "number"
+				},
+				"output": {
+					"type": "number"
+				},
+				"reasoning": {
+					"type": "number"
+				},
+				"cacheRead": {
+					"type": "number"
+				},
+				"cacheWrite": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"input",
+				"output",
+				"reasoning",
+				"cacheRead",
+				"cacheWrite"
+			]
+		},
+		"TokenField": {
+			"enum": [
+				"input",
+				"output",
+				"reasoning",
+				"cacheRead",
+				"cacheWrite"
+			],
+			"type": "string"
+		},
+		"EstimateUncertainty": {
+			"enum": [
+				"no-tokenizer",
+				"images",
+				"opaque-replay"
+			],
+			"type": "string"
+		},
+		"TokenUsageReport": {
+			"type": "object",
+			"properties": {
+				"scope": {
+					"enum": [
+						"session",
+						"workflow",
+						"child-group"
+					],
+					"type": "string"
+				},
+				"id": {
+					"type": "string"
+				},
+				"measuredOps": {
+					"type": "integer"
+				},
+				"unknownOps": {
+					"type": "integer",
+					"description": "Settled operations with no provider token report."
+				},
+				"totals": {
+					"$ref": "#/$defs/TokenTotals"
+				},
+				"unknownFields": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/TokenField"
+					},
+					"description": "Fields some measured operation did not report; their totals are lower bounds."
+				},
+				"billable": {
+					"type": "number",
+					"description": "Input + output + cache write (cache reads excluded)."
+				},
+				"provenance": {
+					"enum": [
+						"provider-measured",
+						"unknown"
+					],
+					"type": "string"
+				}
+			},
+			"required": [
+				"scope",
+				"id",
+				"measuredOps",
+				"unknownOps",
+				"totals",
+				"unknownFields",
+				"billable",
+				"provenance"
+			],
+			"description": "Reported token usage of a session or its workflow; never an estimate."
+		},
+		"TokenDecision": {
+			"type": "object",
+			"properties": {
+				"decision": {
+					"enum": [
+						"allowed",
+						"blocked"
+					],
+					"type": "string"
+				},
+				"reason": {
+					"type": "string"
+				},
+				"uncertainty": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/EstimateUncertainty"
+					}
+				},
+				"remaining": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"decision",
+				"reason",
+				"uncertainty"
+			],
+			"description": "Whether an estimated next request may proceed under a token envelope."
+		},
+		"TokenUsageResult": {
+			"type": "object",
+			"properties": {
+				"usage": {
+					"$ref": "#/$defs/TokenUsageReport"
+				},
+				"decision": {
+					"$ref": "#/$defs/TokenDecision",
+					"description": "Present when `nextRequestTokens` was given."
+				}
+			},
+			"required": [
+				"usage"
+			]
 		},
 		"ScheduledPromptInfo": {
 			"type": "object",
@@ -8063,6 +8241,14 @@
 			"required": [
 				"command"
 			]
+		},
+		"GetTokenUsageParams": {
+			"type": "object",
+			"properties": {
+				"nextRequestTokens": {
+					"type": "number"
+				}
+			}
 		},
 		"GetSessionLeaseParams": {
 			"type": "object",

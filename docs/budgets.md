@@ -68,6 +68,12 @@ A stream that is aborted or fails is settled with whatever usage the provider re
 
 This is accounting, not a billing cap. omp reads no provider invoices or account usage and sets no provider billing limits; the existing `--warn-cost`, `--max-cost` and RPC `cost_cap` behavior is unchanged.
 
+## Token awareness
+
+Tokens are not dollars, provider quota or the context window. Every settled request records the provider's reported token fields (`input`, `output`, `reasoning`, `cacheRead`, `cacheWrite`) on its ledger row; a field the provider did not report is **unknown**, never zero. A settle with no report counts as an unknown operation. Each operation counts once: a duplicate settle receipt is refused and changes nothing, and a resumed or restarted session reads the same ledger. The goal token budget keeps its own counting.
+
+RPC `get_token_usage` returns the session's reported usage (linked workflow ledger, else its root-session cost ledger): measured and unknown operations, per-field totals, `unknownFields` (totals that are lower bounds), `billable` (input + output + cache write) and provenance. With `nextRequestTokens` it also returns a `decision` (`allowed` or `blocked`, with a reason, the remaining tokens and the estimate's uncertainty). The owner-approved token envelope is the hard admission the workflow gate already enforces; a session with no token envelope is always `allowed`. Estimates (`estimateRequestTokens`) are never exact: there is no tokenizer, images use a flat allowance and opaque replay data are flagged `images` / `opaque-replay`, and the estimate is recomputed per model. omp never switches models or accounts to avoid a token stop and infers no provider-wide or weekly balance.
+
 ## Non-goals
 
 Pi-durable's per-instance `createBudget` token budget (a warning at 80%, sends refused once exceeded) served as a design reference only. Workflow budgets add no second scheduler — scheduled prompts and loops keep their existing runners and only consult admission — and claim no provider-account authority: the envelope limits what omp spends, it does not read or set provider billing limits.

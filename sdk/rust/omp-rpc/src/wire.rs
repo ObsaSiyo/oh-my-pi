@@ -3687,6 +3687,118 @@ pub struct BudgetSnapshot {
 	pub max_subagents: Option<i64>,
 }
 
+/// Provider-reported tokens; an absent field is unknown, never zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenReport {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub input: Option<f64>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub output: Option<f64>,
+	/// Subset of `output`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reasoning: Option<f64>,
+	#[serde(rename = "cacheRead", default, skip_serializing_if = "Option::is_none")]
+	pub cache_read: Option<f64>,
+	#[serde(rename = "cacheWrite", default, skip_serializing_if = "Option::is_none")]
+	pub cache_write: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenTotals {
+	pub input: f64,
+	pub output: f64,
+	pub reasoning: f64,
+	#[serde(rename = "cacheRead")]
+	pub cache_read: f64,
+	#[serde(rename = "cacheWrite")]
+	pub cache_write: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenField {
+	#[serde(rename = "input")]
+	Input,
+	#[serde(rename = "output")]
+	Output,
+	#[serde(rename = "reasoning")]
+	Reasoning,
+	#[serde(rename = "cacheRead")]
+	CacheRead,
+	#[serde(rename = "cacheWrite")]
+	CacheWrite,
+}
+
+impl TokenField {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Input => "input",
+			Self::Output => "output",
+			Self::Reasoning => "reasoning",
+			Self::CacheRead => "cacheRead",
+			Self::CacheWrite => "cacheWrite",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EstimateUncertainty {
+	#[serde(rename = "no-tokenizer")]
+	NoTokenizer,
+	#[serde(rename = "images")]
+	Images,
+	#[serde(rename = "opaque-replay")]
+	OpaqueReplay,
+}
+
+impl EstimateUncertainty {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::NoTokenizer => "no-tokenizer",
+			Self::Images => "images",
+			Self::OpaqueReplay => "opaque-replay",
+		}
+	}
+}
+
+/// Reported token usage of a session or its workflow; never an estimate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenUsageReport {
+	pub scope: TokenUsageReportScope,
+	pub id: String,
+	#[serde(rename = "measuredOps")]
+	pub measured_ops: i64,
+	/// Settled operations with no provider token report.
+	#[serde(rename = "unknownOps")]
+	pub unknown_ops: i64,
+	pub totals: TokenTotals,
+	/// Fields some measured operation did not report; their totals are lower bounds.
+	#[serde(rename = "unknownFields")]
+	pub unknown_fields: Vec<TokenField>,
+	/// Input + output + cache write (cache reads excluded).
+	pub billable: f64,
+	pub provenance: TokenUsageReportProvenance,
+}
+
+/// Whether an estimated next request may proceed under a token envelope.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenDecision {
+	pub decision: TokenDecisionDecision,
+	pub reason: String,
+	pub uncertainty: Vec<EstimateUncertainty>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub remaining: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenUsageResult {
+	pub usage: TokenUsageReport,
+	/// Present when `nextRequestTokens` was given.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub decision: Option<TokenDecision>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledPromptInfo {
 	pub id: f64,
@@ -6133,6 +6245,12 @@ pub struct BashParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetTokenUsageParams {
+	#[serde(rename = "nextRequestTokens", default, skip_serializing_if = "Option::is_none")]
+	pub next_request_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetSessionLeaseParams {
 	#[serde(rename = "sessionIds")]
 	pub session_ids: Vec<String>,
@@ -6762,6 +6880,63 @@ impl BudgetSnapshotPolicy {
 		match self {
 			Self::Frugal => "frugal",
 			Self::Standard => "standard",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenUsageReportScope {
+	#[serde(rename = "session")]
+	Session,
+	#[serde(rename = "workflow")]
+	Workflow,
+	#[serde(rename = "child-group")]
+	ChildGroup,
+}
+
+impl TokenUsageReportScope {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Session => "session",
+			Self::Workflow => "workflow",
+			Self::ChildGroup => "child-group",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenUsageReportProvenance {
+	#[serde(rename = "provider-measured")]
+	ProviderMeasured,
+	#[serde(rename = "unknown")]
+	Unknown,
+}
+
+impl TokenUsageReportProvenance {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::ProviderMeasured => "provider-measured",
+			Self::Unknown => "unknown",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenDecisionDecision {
+	#[serde(rename = "allowed")]
+	Allowed,
+	#[serde(rename = "blocked")]
+	Blocked,
+}
+
+impl TokenDecisionDecision {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Allowed => "allowed",
+			Self::Blocked => "blocked",
 		}
 	}
 }
@@ -8077,6 +8252,23 @@ impl Command for GetBudgetCommand {
 			None | Some(Value::Null) => Ok(None),
 			Some(value) => serde_json::from_value::<BudgetSnapshot>(value).map(Some),
 		}
+	}
+}
+
+/// Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetTokenUsageCommand {
+	#[serde(rename = "nextRequestTokens", default, skip_serializing_if = "Option::is_none")]
+	pub next_request_tokens: Option<f64>,
+}
+
+impl Command for GetTokenUsageCommand {
+	const NAME: &'static str = "get_token_usage";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = TokenUsageResult;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<TokenUsageResult>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

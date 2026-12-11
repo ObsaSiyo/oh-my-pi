@@ -1,6 +1,7 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 import { type OperationTag, resolveOperationTag } from "../budget/operation";
+import { type TokenReport, tokenReportOf } from "../budget/token-awareness";
 import type { Settings } from "../config/settings";
 import { cfgSessionMaxCost, cfgSessionWarnCost } from "./settings";
 
@@ -47,11 +48,17 @@ export interface MeasuredUsage {
 	readonly tokens: number;
 	/** The stream was aborted or failed: the usage is whatever the provider reported before it ended. */
 	readonly partial?: true;
+	/** Provider-reported token fields; absent fields are unknown. */
+	readonly report?: TokenReport;
 }
 
 /** Provider-measured usage of `message`; an aborted or failed stream's usage is labeled `partial`. */
 export function measuredUsage(message: AssistantMessage): MeasuredUsage {
-	const usage = { usd: message.usage.cost.total, tokens: message.usage.totalTokens };
+	const usage = {
+		usd: message.usage.cost.total,
+		tokens: message.usage.totalTokens,
+		report: tokenReportOf(message.usage),
+	};
 	return message.stopReason === "aborted" || message.stopReason === "error" ? { ...usage, partial: true } : usage;
 }
 

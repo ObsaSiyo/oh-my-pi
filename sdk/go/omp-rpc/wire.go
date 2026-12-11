@@ -3709,6 +3709,223 @@ func (v *BudgetSnapshotPolicy) UnmarshalJSON(data []byte) error {
 	return unknownValue("BudgetSnapshotPolicy", s)
 }
 
+type TokenTotals struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	Reasoning  float64 `json:"reasoning"`
+	CacheRead  float64 `json:"cacheRead"`
+	CacheWrite float64 `json:"cacheWrite"`
+}
+
+func (v *TokenTotals) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "TokenTotals", v.decodeFrom)
+}
+
+func (v *TokenTotals) decodeFrom(raw map[string]json.RawMessage) error {
+	var out TokenTotals
+	d := fieldDecoder{raw: raw, owner: "TokenTotals"}
+	d.required("input", &out.Input)
+	d.required("output", &out.Output)
+	d.required("reasoning", &out.Reasoning)
+	d.required("cacheRead", &out.CacheRead)
+	d.required("cacheWrite", &out.CacheWrite)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type TokenField string
+
+const (
+	TokenFieldInput      TokenField = "input"
+	TokenFieldOutput     TokenField = "output"
+	TokenFieldReasoning  TokenField = "reasoning"
+	TokenFieldCacheRead  TokenField = "cacheRead"
+	TokenFieldCacheWrite TokenField = "cacheWrite"
+)
+
+func (v *TokenField) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "TokenField")
+	if err != nil {
+		return err
+	}
+	switch value := TokenField(s); value {
+	case TokenFieldInput, TokenFieldOutput, TokenFieldReasoning, TokenFieldCacheRead, TokenFieldCacheWrite:
+		*v = value
+		return nil
+	}
+	return unknownValue("TokenField", s)
+}
+
+type EstimateUncertainty string
+
+const (
+	EstimateUncertaintyNoTokenizer  EstimateUncertainty = "no-tokenizer"
+	EstimateUncertaintyImages       EstimateUncertainty = "images"
+	EstimateUncertaintyOpaqueReplay EstimateUncertainty = "opaque-replay"
+)
+
+func (v *EstimateUncertainty) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "EstimateUncertainty")
+	if err != nil {
+		return err
+	}
+	switch value := EstimateUncertainty(s); value {
+	case EstimateUncertaintyNoTokenizer, EstimateUncertaintyImages, EstimateUncertaintyOpaqueReplay:
+		*v = value
+		return nil
+	}
+	return unknownValue("EstimateUncertainty", s)
+}
+
+// Reported token usage of a session or its workflow; never an estimate.
+type TokenUsageReport struct {
+	Scope       TokenUsageReportScope `json:"scope"`
+	ID          string                `json:"id"`
+	MeasuredOps int64                 `json:"measuredOps"`
+	// Settled operations with no provider token report.
+	UnknownOps int64       `json:"unknownOps"`
+	Totals     TokenTotals `json:"totals"`
+	// Fields some measured operation did not report; their totals are lower bounds.
+	UnknownFields []TokenField `json:"unknownFields"`
+	// Input + output + cache write (cache reads excluded).
+	Billable   float64                    `json:"billable"`
+	Provenance TokenUsageReportProvenance `json:"provenance"`
+}
+
+func (v *TokenUsageReport) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "TokenUsageReport", v.decodeFrom)
+}
+
+func (v *TokenUsageReport) decodeFrom(raw map[string]json.RawMessage) error {
+	var out TokenUsageReport
+	d := fieldDecoder{raw: raw, owner: "TokenUsageReport"}
+	d.required("scope", &out.Scope)
+	d.required("id", &out.ID)
+	d.required("measuredOps", &out.MeasuredOps)
+	d.required("unknownOps", &out.UnknownOps)
+	d.required("totals", &out.Totals)
+	d.required("unknownFields", &out.UnknownFields)
+	d.required("billable", &out.Billable)
+	d.required("provenance", &out.Provenance)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type TokenUsageReportScope string
+
+const (
+	TokenUsageReportScopeSession    TokenUsageReportScope = "session"
+	TokenUsageReportScopeWorkflow   TokenUsageReportScope = "workflow"
+	TokenUsageReportScopeChildGroup TokenUsageReportScope = "child-group"
+)
+
+func (v *TokenUsageReportScope) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "TokenUsageReportScope")
+	if err != nil {
+		return err
+	}
+	switch value := TokenUsageReportScope(s); value {
+	case TokenUsageReportScopeSession, TokenUsageReportScopeWorkflow, TokenUsageReportScopeChildGroup:
+		*v = value
+		return nil
+	}
+	return unknownValue("TokenUsageReportScope", s)
+}
+
+type TokenUsageReportProvenance string
+
+const (
+	TokenUsageReportProvenanceProviderMeasured TokenUsageReportProvenance = "provider-measured"
+	TokenUsageReportProvenanceUnknown          TokenUsageReportProvenance = "unknown"
+)
+
+func (v *TokenUsageReportProvenance) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "TokenUsageReportProvenance")
+	if err != nil {
+		return err
+	}
+	switch value := TokenUsageReportProvenance(s); value {
+	case TokenUsageReportProvenanceProviderMeasured, TokenUsageReportProvenanceUnknown:
+		*v = value
+		return nil
+	}
+	return unknownValue("TokenUsageReportProvenance", s)
+}
+
+// Whether an estimated next request may proceed under a token envelope.
+type TokenDecision struct {
+	Decision    TokenDecisionDecision `json:"decision"`
+	Reason      string                `json:"reason"`
+	Uncertainty []EstimateUncertainty `json:"uncertainty"`
+	Remaining   *float64              `json:"remaining,omitempty"`
+}
+
+func (v *TokenDecision) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "TokenDecision", v.decodeFrom)
+}
+
+func (v *TokenDecision) decodeFrom(raw map[string]json.RawMessage) error {
+	var out TokenDecision
+	d := fieldDecoder{raw: raw, owner: "TokenDecision"}
+	d.required("decision", &out.Decision)
+	d.required("reason", &out.Reason)
+	d.required("uncertainty", &out.Uncertainty)
+	d.optional("remaining", &out.Remaining)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type TokenDecisionDecision string
+
+const (
+	TokenDecisionDecisionAllowed TokenDecisionDecision = "allowed"
+	TokenDecisionDecisionBlocked TokenDecisionDecision = "blocked"
+)
+
+func (v *TokenDecisionDecision) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "TokenDecisionDecision")
+	if err != nil {
+		return err
+	}
+	switch value := TokenDecisionDecision(s); value {
+	case TokenDecisionDecisionAllowed, TokenDecisionDecisionBlocked:
+		*v = value
+		return nil
+	}
+	return unknownValue("TokenDecisionDecision", s)
+}
+
+type TokenUsageResult struct {
+	Usage TokenUsageReport `json:"usage"`
+	// Present when `nextRequestTokens` was given.
+	Decision *TokenDecision `json:"decision,omitempty"`
+}
+
+func (v *TokenUsageResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "TokenUsageResult", v.decodeFrom)
+}
+
+func (v *TokenUsageResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out TokenUsageResult
+	d := fieldDecoder{raw: raw, owner: "TokenUsageResult"}
+	d.required("usage", &out.Usage)
+	d.optional("decision", &out.Decision)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type ScheduledPromptInfo struct {
 	ID   float64 `json:"id"`
 	Text string  `json:"text"`
@@ -9613,6 +9830,18 @@ func (c Commands) GetSessionStats(ctx context.Context) (SessionStats, error) {
 func (c Commands) GetBudget(ctx context.Context) (*BudgetSnapshot, error) {
 	var out *BudgetSnapshot
 	err := c.call(ctx, "get_budget", nil, 0, &out)
+	return out, err
+}
+
+// GetTokenUsageCommand holds the parameters of "get_token_usage".
+type GetTokenUsageCommand struct {
+	NextRequestTokens *float64 `json:"nextRequestTokens,omitempty"`
+}
+
+// GetTokenUsage sends "get_token_usage": Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts.
+func (c Commands) GetTokenUsage(ctx context.Context, p GetTokenUsageCommand) (TokenUsageResult, error) {
+	var out TokenUsageResult
+	err := c.call(ctx, "get_token_usage", p, 0, &out)
 	return out, err
 }
 

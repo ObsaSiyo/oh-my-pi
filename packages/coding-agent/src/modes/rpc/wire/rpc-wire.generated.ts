@@ -836,6 +836,57 @@ export interface BudgetSnapshot {
 	maxSubagents?: number;
 }
 
+/** Provider-reported tokens; an absent field is unknown, never zero. */
+export interface TokenReport {
+	input?: number;
+	output?: number;
+	/** Subset of `output`. */
+	reasoning?: number;
+	cacheRead?: number;
+	cacheWrite?: number;
+}
+
+export interface TokenTotals {
+	input: number;
+	output: number;
+	reasoning: number;
+	cacheRead: number;
+	cacheWrite: number;
+}
+
+export type TokenField = "input" | "output" | "reasoning" | "cacheRead" | "cacheWrite";
+
+export type EstimateUncertainty = "no-tokenizer" | "images" | "opaque-replay";
+
+/** Reported token usage of a session or its workflow; never an estimate. */
+export interface TokenUsageReport {
+	scope: "session" | "workflow" | "child-group";
+	id: string;
+	measuredOps: number;
+	/** Settled operations with no provider token report. */
+	unknownOps: number;
+	totals: TokenTotals;
+	/** Fields some measured operation did not report; their totals are lower bounds. */
+	unknownFields: TokenField[];
+	/** Input + output + cache write (cache reads excluded). */
+	billable: number;
+	provenance: "provider-measured" | "unknown";
+}
+
+/** Whether an estimated next request may proceed under a token envelope. */
+export interface TokenDecision {
+	decision: "allowed" | "blocked";
+	reason: string;
+	uncertainty: EstimateUncertainty[];
+	remaining?: number;
+}
+
+export interface TokenUsageResult {
+	usage: TokenUsageReport;
+	/** Present when `nextRequestTokens` was given. */
+	decision?: TokenDecision;
+}
+
 export interface ScheduledPromptInfo {
 	id: number;
 	text: string;
@@ -2122,6 +2173,10 @@ export interface BashParams {
 	excludeFromContext?: boolean;
 }
 
+export interface GetTokenUsageParams {
+	nextRequestTokens?: number;
+}
+
 export interface GetSessionLeaseParams {
 	sessionIds: string[];
 }
@@ -2339,6 +2394,7 @@ export interface RpcWireCommands {
 	abort_bash: { params: undefined; result: undefined };
 	get_session_stats: { params: undefined; result: SessionStats };
 	get_budget: { params: undefined; result: BudgetSnapshot | null };
+	get_token_usage: { params: GetTokenUsageParams; result: TokenUsageResult };
 	get_session_lease: { params: GetSessionLeaseParams; result: GetSessionLeaseResult };
 	schedule_list: { params: undefined; result: ScheduleListResult };
 	schedule_add: { params: ScheduleAddParams; result: ScheduledPromptInfo };

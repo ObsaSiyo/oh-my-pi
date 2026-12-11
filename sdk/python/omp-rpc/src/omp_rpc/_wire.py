@@ -150,6 +150,16 @@ _OPERATION_CHANNEL_VALUES: Final[frozenset[str]] = frozenset({"main", "subagent"
 _decode_operation_channel = cast("Decoder[OperationChannel]", literal(_OPERATION_CHANNEL_VALUES))
 
 
+TokenField: TypeAlias = Literal["input", "output", "reasoning", "cacheRead", "cacheWrite"]
+_TOKEN_FIELD_VALUES: Final[frozenset[str]] = frozenset({"input", "output", "reasoning", "cacheRead", "cacheWrite"})
+_decode_token_field = cast("Decoder[TokenField]", literal(_TOKEN_FIELD_VALUES))
+
+
+EstimateUncertainty: TypeAlias = Literal["no-tokenizer", "images", "opaque-replay"]
+_ESTIMATE_UNCERTAINTY_VALUES: Final[frozenset[str]] = frozenset({"no-tokenizer", "images", "opaque-replay"})
+_decode_estimate_uncertainty = cast("Decoder[EstimateUncertainty]", literal(_ESTIMATE_UNCERTAINTY_VALUES))
+
+
 BtwStatus: TypeAlias = Literal["running", "complete", "cancelled", "error", "interrupted"]
 """Side-question turn lifecycle; `interrupted` marks a turn whose process died while it ran."""
 _BTW_STATUS_VALUES: Final[frozenset[str]] = frozenset({"running", "complete", "cancelled", "error", "interrupted"})
@@ -1029,6 +1039,47 @@ class BudgetSnapshot:
     policy: Literal["frugal", "standard"] | None = None
     max_live_calls: int | None = None
     max_subagents: int | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class TokenTotals:
+    input: float
+    output: float
+    reasoning: float
+    cache_read: float
+    cache_write: float
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class TokenUsageReport:
+    """Reported token usage of a session or its workflow; never an estimate."""
+    scope: Literal["session", "workflow", "child-group"]
+    id: str
+    measured_ops: int
+    unknown_ops: int
+    """Settled operations with no provider token report."""
+    totals: TokenTotals
+    unknown_fields: tuple[TokenField, ...]
+    """Fields some measured operation did not report; their totals are lower bounds."""
+    billable: float
+    """Input + output + cache write (cache reads excluded)."""
+    provenance: Literal["provider-measured", "unknown"]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class TokenDecision:
+    """Whether an estimated next request may proceed under a token envelope."""
+    decision: Literal["allowed", "blocked"]
+    reason: str
+    uncertainty: tuple[EstimateUncertainty, ...]
+    remaining: float | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class TokenUsageResult:
+    usage: TokenUsageReport
+    decision: TokenDecision | None = None
+    """Present when `nextRequestTokens` was given."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2715,6 +2766,49 @@ def parse_budget_snapshot(value: object, path: str = "BudgetSnapshot") -> Budget
     )
 
 
+def parse_token_totals(value: object, path: str = "TokenTotals") -> TokenTotals:
+    payload = expect_object(value, path)
+    return TokenTotals(
+        input=required(payload, "input", decode_float, path),
+        output=required(payload, "output", decode_float, path),
+        reasoning=required(payload, "reasoning", decode_float, path),
+        cache_read=required(payload, "cacheRead", decode_float, path),
+        cache_write=required(payload, "cacheWrite", decode_float, path),
+    )
+
+
+def parse_token_usage_report(value: object, path: str = "TokenUsageReport") -> TokenUsageReport:
+    payload = expect_object(value, path)
+    return TokenUsageReport(
+        scope=required(payload, "scope", cast('Decoder[Literal["session", "workflow", "child-group"]]', literal(frozenset({"session", "workflow", "child-group"}))), path),
+        id=required(payload, "id", decode_str, path),
+        measured_ops=required(payload, "measuredOps", decode_int, path),
+        unknown_ops=required(payload, "unknownOps", decode_int, path),
+        totals=required(payload, "totals", parse_token_totals, path),
+        unknown_fields=required(payload, "unknownFields", array(_decode_token_field), path),
+        billable=required(payload, "billable", decode_float, path),
+        provenance=required(payload, "provenance", cast('Decoder[Literal["provider-measured", "unknown"]]', literal(frozenset({"provider-measured", "unknown"}))), path),
+    )
+
+
+def parse_token_decision(value: object, path: str = "TokenDecision") -> TokenDecision:
+    payload = expect_object(value, path)
+    return TokenDecision(
+        decision=required(payload, "decision", cast('Decoder[Literal["allowed", "blocked"]]', literal(frozenset({"allowed", "blocked"}))), path),
+        reason=required(payload, "reason", decode_str, path),
+        uncertainty=required(payload, "uncertainty", array(_decode_estimate_uncertainty), path),
+        remaining=optional(payload, "remaining", decode_float, path),
+    )
+
+
+def parse_token_usage_result(value: object, path: str = "TokenUsageResult") -> TokenUsageResult:
+    payload = expect_object(value, path)
+    return TokenUsageResult(
+        usage=required(payload, "usage", parse_token_usage_report, path),
+        decision=optional(payload, "decision", parse_token_decision, path),
+    )
+
+
 def parse_scheduled_prompt_info(value: object, path: str = "ScheduledPromptInfo") -> ScheduledPromptInfo:
     payload = expect_object(value, path)
     return ScheduledPromptInfo(
@@ -4333,6 +4427,13 @@ class WireClient:
         data = self._command("get_budget", params)
         return None if data is None else parse_budget_snapshot(data, "get_budget")
 
+    def get_token_usage(self, next_request_tokens: float | None = None) -> TokenUsageResult:
+        """Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts."""
+        params: dict[str, object] = {}
+        if next_request_tokens is not None:
+            params["nextRequestTokens"] = next_request_tokens
+        return parse_token_usage_result(self._command("get_token_usage", params), "get_token_usage")
+
     def get_session_lease(self, session_ids: Sequence[str]) -> GetSessionLeaseResult:
         """Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed."""
         params: dict[str, object] = {}
@@ -4822,6 +4923,7 @@ __all__ = [
     "DictationTranscriptEvent",
     "EditorUiRequest",
     "Effort",
+    "EstimateUncertainty",
     "ExtensionError",
     "ExtensionUiMethod",
     "ExtensionUiRequest",
@@ -4953,7 +5055,12 @@ __all__ = [
     "TodoPhase",
     "TodoReminderEvent",
     "TodoStatus",
+    "TokenDecision",
+    "TokenField",
+    "TokenTotals",
     "TokenUsage",
+    "TokenUsageReport",
+    "TokenUsageResult",
     "ToolCall",
     "ToolDescriptor",
     "ToolExecutionEndEvent",
@@ -5149,7 +5256,11 @@ __all__ = [
     "parse_todo_item",
     "parse_todo_phase",
     "parse_todo_reminder_event",
+    "parse_token_decision",
+    "parse_token_totals",
     "parse_token_usage",
+    "parse_token_usage_report",
+    "parse_token_usage_result",
     "parse_tool_call",
     "parse_tool_descriptor",
     "parse_tool_execution_end_event",

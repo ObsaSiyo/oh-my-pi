@@ -359,6 +359,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		nullable: true,
 	},
 	{
+		name: "get_token_usage",
+		doc: "Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts.",
+		params: { "nextRequestTokens?": "number" },
+		result: "TokenUsageResult",
+	},
+	{
 		name: "get_session_lease",
 		doc: "Which of these sessions a running process (this one included) owns, probed without taking ownership. Ids in neither list are free; `unknown` could not be probed.",
 		params: { sessionIds: "string[]" },

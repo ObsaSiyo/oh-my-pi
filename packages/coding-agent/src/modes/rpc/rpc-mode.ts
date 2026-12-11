@@ -22,6 +22,7 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
 import { jobRows } from "../../automation/observe-jobs-todos";
+import { sessionTokenDecision, sessionTokenUsage } from "../../budget/token-awareness";
 import { sessionBudgetSnapshot } from "../../budget/visibility";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
 import {
@@ -3548,6 +3549,19 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					return error(id, "schedule_cancel", `No scheduled prompt #${command.scheduleId}`);
 				}
 				return success(id, "schedule_cancel");
+			}
+
+			case "get_token_usage": {
+				const { nextRequestTokens } = command;
+				if (nextRequestTokens !== undefined && (!Number.isFinite(nextRequestTokens) || nextRequestTokens < 0)) {
+					return error(id, "get_token_usage", "nextRequestTokens must be a non-negative number");
+				}
+				const usage = await sessionTokenUsage(session.sessionManager);
+				const decision =
+					nextRequestTokens === undefined
+						? undefined
+						: await sessionTokenDecision(session.sessionManager, nextRequestTokens);
+				return success(id, "get_token_usage", { usage, ...(decision ? { decision } : {}) });
 			}
 
 			case "get_session_lease": {

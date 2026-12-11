@@ -4,6 +4,7 @@ import { isEnoent } from "@oh-my-pi/pi-utils";
 import { budgetsDir } from "./envelope-store";
 import { isOperationChannel, type OperationChannel } from "./operation";
 import type { KnownPriceIdentity } from "./price-identity";
+import type { TokenReport } from "./token-awareness";
 
 /** `estimate` is the legacy label of rows written before price identity; it still parses as an estimate. */
 export type Provenance = "provider-measured" | "catalog-estimate" | "estimate" | "unknown";
@@ -28,6 +29,8 @@ export type LedgerEntry =
 			price?: KnownPriceIdentity | "unknown";
 			/** Settled from an aborted or failed stream's reported usage. */
 			partial?: true;
+			/** Provider-reported tokens; absent when the provider reported none (unknown, not zero). */
+			tokens?: TokenReport;
 	  } & LedgerAttribution)
 	| { kind: "release"; operationId: string; at: string };
 
