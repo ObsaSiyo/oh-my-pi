@@ -7,7 +7,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { formatDuration, isRecord } from "@oh-my-pi/pi-utils";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { defaultSurfaceDeps } from "./cli/surfaces";
 import { type BotHost, botHost } from "./hosts";
@@ -74,7 +74,10 @@ export interface BotPanelRow {
 	commits?: number;
 	subagents?: number;
 	nextWakeAt?: number;
-	/** One line: current activity while running, else the last result. */
+	/**
+	 * One line. During a run, only that run: its active tool with an args preview, else its latest
+	 * tool or message, else `starting…`. Otherwise the last run, labelled `last run: …`.
+	 */
 	activity?: string;
 	pendingApprovals: number;
 	/** Newest journal event time. */
@@ -118,6 +121,65 @@ async function ask(deps: BotPanelDeps, host: BotHost | undefined, request: Autom
 	} catch {
 		return undefined;
 	}
+}
+
+/** Characters of a tool's args the activity line previews. */
+const ARGS_PREVIEW_CHARS = 60;
+
+function textField(value: unknown): string | undefined {
+	const text = isRecord(value) ? value.text : value;
+	return typeof text === "string" && text.trim() ? text : undefined;
+}
+
+function toolLine(name: string, args: unknown): string {
+	const preview = textField(args)?.replace(/\s+/g, " ").trim();
+	const cut =
+		preview && preview.length > ARGS_PREVIEW_CHARS ? `${preview.slice(0, ARGS_PREVIEW_CHARS - 1)}…` : preview;
+	return oneLine(`▸ ${name}${cut ? ` ${cut}` : ""}`);
+}
+
+/**
+ * The run in flight's activity: the host's active tool, else the newest `tool_start` or `message`
+ * journaled since `runStart` (index of its `run_start`), else `starting…`.
+ */
+function currentActivity(
+	events: readonly BotEvent[],
+	runStart: number,
+	observation: Record<string, unknown> | undefined,
+): string {
+	const tool = observation?.activeTool;
+	if (isRecord(tool) && typeof tool.name === "string") return toolLine(tool.name, tool.args);
+	for (let i = events.length - 1; i > runStart; i--) {
+		const e = events[i];
+		const type = e.type as string;
+		if (type === "tool_start" && typeof e.data.name === "string") return toolLine(e.data.name, e.data.args);
+		if (type === "message") {
+			const text = textField(e.data.text);
+			if (text) return oneLine(text);
+		}
+	}
+	return "starting…";
+}
+
+/** `last run: completed 3m ago · $0.42`, or a failed/interrupted run with its reason. */
+function lastRunLine(events: readonly BotEvent[], now: number): string | undefined {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const e = events[i];
+		if (e.type !== "run_end" && e.type !== "interrupted") continue;
+		const status = e.type === "interrupted" ? "interrupted" : String(e.data.status ?? "completed");
+		const reason =
+			typeof e.data.error === "string"
+				? e.data.error
+				: typeof e.data.reason === "string"
+					? e.data.reason
+					: undefined;
+		const ago = now - e.ts < 1000 ? "just now" : `${formatDuration(now - e.ts)} ago`;
+		const cost = readUsage(e.data.usage)?.cost;
+		return oneLine(
+			`last run: ${status} ${ago}${cost !== undefined ? ` · $${cost.toFixed(2)}` : ""}${reason ? `: ${reason}` : ""}`,
+		);
+	}
+	return undefined;
 }
 
 /** Last `run_end` text: its error, else the session's final assistant text, else its status. */
@@ -169,6 +231,7 @@ function buildRow(
 	live: LiveHost | undefined,
 	approvals: number,
 	pausedReason: string | undefined,
+	now: number,
 ): BotPanelRow {
 	const observation = live?.observation;
 	const totals = botUsageTotals(events);
@@ -191,11 +254,13 @@ function buildRow(
 			status: status.budget.status,
 		};
 	// The run in flight: a run_start after the last run_end/interrupted.
+	let runStart = -1;
 	for (let i = events.length - 1; i >= 0; i--) {
 		const e = events[i];
 		if (e.type === "run_end" || e.type === "interrupted") break;
 		if (e.type === "run_start" && status.state !== "idle") {
 			row.runStartedAt = e.ts;
+			runStart = i;
 			break;
 		}
 	}
@@ -213,15 +278,13 @@ function buildRow(
 			row.todos = { done: todos.done, total: todos.done + todos.open };
 		const active = live?.subagents ? activeSubagents(live.subagents) : observation.subagentsRunning;
 		if (typeof active === "number" && active > 0) row.subagents = active;
-		const tool = observation.activeTool;
-		if (isRecord(tool) && typeof tool.name === "string") row.activity = oneLine(`▸ ${tool.name}`);
-		else if (typeof observation.lastAssistant === "string" && observation.lastAssistant)
-			row.activity = oneLine(observation.lastAssistant);
 	}
-	if (!row.activity) {
-		const last = lastResultText(events);
-		if (last) row.activity = oneLine(last);
-	}
+	// Never a previous run's outcome while one is in progress.
+	const activity =
+		row.runStartedAt !== undefined || status.state === "running"
+			? currentActivity(events, runStart, observation)
+			: lastRunLine(events, now);
+	if (activity) row.activity = activity;
 	return row;
 }
 
@@ -349,7 +412,7 @@ export async function loadBotPanel(deps: BotPanelDeps): Promise<BotPanelRow[]> {
 					? undefined
 					: observe(deps, status.id).catch(() => undefined),
 			]);
-			const row = buildRow(status, events, live, approvals.length, byId.get(status.id)?.pausedReason);
+			const row = buildRow(status, events, live, approvals.length, byId.get(status.id)?.pausedReason, deps.now());
 			return Object.assign(row, await runProgress(deps, byId.get(status.id), events));
 		}),
 	);
@@ -390,7 +453,7 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 				...(filled.get(s.id)?.cost !== undefined ? { cost: filled.get(s.id)?.cost } : {}),
 			});
 	const row = Object.assign(
-		buildRow(status, events, live, approvals.length, bot?.pausedReason),
+		buildRow(status, events, live, approvals.length, bot?.pausedReason, deps.now()),
 		await runProgress(deps, bot, events),
 	);
 	return {

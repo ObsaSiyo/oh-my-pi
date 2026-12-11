@@ -203,6 +203,62 @@ describe("durable bots panel live numbers", () => {
 	});
 });
 
+describe("durable bots activity line", () => {
+	const MIN = 60_000;
+
+	async function bot(name: string, state: "running" | "idle") {
+		const store = openBotStore(root);
+		const created = await store.create({ name, role: "r", cwd: tmp });
+		await store.update(created.id, { state }, created.revision);
+		// The previous run completed 10 minutes before `now`.
+		await appendBotEvent(created.id, "run_start", { wakeId: "w1" }, { root, now: () => 0 });
+		await appendBotEvent(
+			created.id,
+			"run_end",
+			{ wakeId: "w1", status: "completed", usage: u(10, 0.42) },
+			{ root, now: () => 7 * MIN },
+		);
+		return created;
+	}
+
+	async function activity(name: string, observation?: Record<string, unknown>): Promise<string | undefined> {
+		const d = deps(observation);
+		d.now = () => 10 * MIN;
+		return (await loadBotPanel(d)).find(r => r.name === name)?.activity;
+	}
+
+	it("shows starting… for a run with no events yet, never the previous run's outcome", async () => {
+		const b = await bot("fresh", "running");
+		await appendBotEvent(b.id, "run_start", { wakeId: "w2" }, { root, now: () => 9 * MIN });
+		expect(await activity("fresh", { stats: {} })).toBe("starting…");
+		expect(await activity("fresh")).toBe("starting…");
+	});
+
+	it("shows the current run's latest tool with its args, or the first words of its latest message", async () => {
+		const b = await bot("busy", "running");
+		await appendBotEvent(b.id, "run_start", { wakeId: "w2" }, { root, now: () => 9 * MIN });
+		await appendBotEvent(b.id, "tool_start" as never, { name: "bash", args: { text: "git status" } }, { root });
+		expect(await activity("busy")).toBe("▸ bash git status");
+		await appendBotEvent(
+			b.id,
+			"message" as never,
+			{ role: "assistant", text: { text: "Card 03 is done,\nmoving on" } },
+			{ root },
+		);
+		expect(await activity("busy")).toBe("Card 03 is done, moving on");
+		expect(await activity("busy", { activeTool: { name: "edit", args: "src/a.ts" } })).toBe("▸ edit src/a.ts");
+	});
+
+	it("labels the last run when idle, with its reason when it did not complete", async () => {
+		await bot("done", "idle");
+		expect(await activity("done")).toBe("last run: completed 3m ago · $0.42");
+		const b = await bot("cut", "idle");
+		await appendBotEvent(b.id, "run_start", { wakeId: "w2" }, { root, now: () => 8 * MIN });
+		await appendBotEvent(b.id, "interrupted", { wakeId: "w2", reason: "child exited" }, { root, now: () => 9 * MIN });
+		expect(await activity("cut")).toBe("last run: interrupted 1m ago: child exited");
+	});
+});
+
 describe("durable bots panel data", () => {
 	it("reports ticked cards of the task file the run's prompt names and commits since the run started", async () => {
 		taskFile = "# Cards\n- [x] 01 a\n- [X] 02 b\n- [x] 03 c\n- [x] 04 d\n- [ ] 05 e\n  - [ ] 06 f\nnot a card [x]\n";
