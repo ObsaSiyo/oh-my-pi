@@ -94,6 +94,7 @@ async function steer(req: Record<string, unknown>): Promise<unknown> {
 	return { ok: true, value: { admission: "queued", afterSequence: journal.length } };
 }
 
+let statusFails = Number(process.env.FAKE_STATUS_FAILS ?? 0);
 let enabled = false;
 let pendingPrompt: string | undefined;
 let autoConfirm: ((confirmed: boolean) => void) | undefined;
@@ -134,6 +135,10 @@ async function queuePrompt(req: Record<string, unknown>): Promise<unknown> {
 }
 
 async function endpoint(req: Record<string, unknown>): Promise<unknown> {
+	if (req.op === "status" && statusFails > 0) {
+		statusFails--;
+		return { ok: false, error: "unavailable", message: "endpoint not published yet" };
+	}
 	if (!enabled) return { ok: false, error: "unavailable", message: "endpoint off" };
 	if (req.op === "status")
 		return { ok: true, value: { pid: process.pid, sessionId: "s1", observation: { stats: sessionStats() } } };

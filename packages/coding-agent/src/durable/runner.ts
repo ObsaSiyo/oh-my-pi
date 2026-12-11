@@ -84,6 +84,9 @@ const QUEUE_PROMPT_CONFIRM_TITLE = "Automation: send prompt?";
 /** Long-poll of the child's journal while a run is in flight (the endpoint caps it at 30 s). */
 const TODO_WATCH_WAIT_MS = 25_000;
 const TODO_WATCH_PAGE = 200;
+/** How long a fresh child gets to publish its automation endpoint, and the poll step. */
+export const ENDPOINT_WAIT_MS = 15_000;
+const ENDPOINT_POLL_MS = 250;
 /** Endpoint refusals that guarantee the prompt was not taken, so a later retry acts at most once. */
 const RETRYABLE_ERRORS: Record<string, true> = { busy: true, stale_session: true, unavailable: true };
 
@@ -143,6 +146,10 @@ export interface SupervisorDeps {
 	};
 	concurrency?: number;
 	idleMs?: number;
+	/** Wait for a fresh child's endpoint before the first delivery (ms); default {@link ENDPOINT_WAIT_MS}. */
+	endpointWaitMs?: number;
+	/** Pause between endpoint polls. */
+	sleep(ms: number): Promise<void>;
 	pollMs?: number;
 	approvalTtlMs?: number;
 	/** Each tick before taking wakes: fire due routines, expire inbox items. */
@@ -351,7 +358,18 @@ export class Supervisor {
 		session.delivering = wake.requestId;
 		try {
 			// Nothing is sent before status answers, so its failure (endpoint not up yet) had no effect.
-			const status = await ask({ op: "status" });
+			// A cold child publishes its endpoint a moment after it starts: wait for it rather than
+			// journaling a retry on every cold start.
+			let status = await ask({ op: "status" });
+			const give = this.#deps.endpointWaitMs ?? ENDPOINT_WAIT_MS;
+			const down = (r: AutomationResult<unknown> | Error): boolean =>
+				r instanceof Error || (!r.ok && r.error === "unavailable");
+			for (let waited = 0; down(status) && waited < give && session.run === run && !session.closed;) {
+				const step = Math.min(ENDPOINT_POLL_MS, give - waited);
+				await this.#deps.sleep(step);
+				waited += step;
+				status = await ask({ op: "status" });
+			}
 			const sessionId =
 				!(status instanceof Error) && status.ok && isRecord(status.value) ? status.value.sessionId : undefined;
 			if (typeof sessionId === "string") {
@@ -956,6 +974,7 @@ export function defaultSupervisorDeps(
 		now: Date.now,
 		setTimer: (fn, ms) => setTimeout(fn, ms),
 		clearTimer: handle => clearTimeout(handle as NodeJS.Timeout),
+		sleep: ms => Bun.sleep(ms),
 		command: ompCommand(),
 		env: childEnv(),
 		bots: { get: id => store.get(id), update: (id, p, r) => store.update(id, p, r) },

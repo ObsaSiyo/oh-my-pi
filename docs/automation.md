@@ -254,6 +254,7 @@ omp automation wake-retime <wakeId> --in 10m      # or --at <epoch ms>; reorders
 - `--in` takes `30s`, `15m`, `2h`, `1d` or plain milliseconds; `--at` takes epoch milliseconds.
 - `--request-id` makes the wake idempotent: queuing the same id again does not add a second wake.
 - `wake-cancel` cancels a pending wake and journals `wake_cancelled` for the bot; a wake that is delivering or already delivered is refused with an error. `wake-retime` moves a pending wake (journals `wake_retimed`); `--bot` also checks the wake belongs to that bot.
+- A fresh child publishes its endpoint a moment after it starts; the supervisor polls `status` for up to 15 s before the first delivery, and only then falls back to a `retry` run end.
 - `run-now` queues a wake due now and tells you if no supervisor is running to deliver it.
 
 ### Routines

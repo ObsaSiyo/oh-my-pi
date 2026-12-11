@@ -150,6 +150,7 @@ function harness(
 	const opened = Promise.withResolvers<void>();
 	const deps: SupervisorDeps = {
 		now: () => 1_000,
+		sleep: async () => {},
 		setTimer(fn, ms) {
 			const timer = { fn, ms, cleared: false };
 			timers.push(timer);
@@ -434,6 +435,30 @@ describe("Supervisor", () => {
 			expect(steers()[0]!.data).toMatchObject({ signal: "subagent_end" });
 			await finish();
 		});
+	});
+
+	it("waits for a cold child's endpoint instead of journaling a retry", async () => {
+		const h = harness("ok", { env: { FAKE_STATUS_FAILS: "3" } });
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-cold");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect(await run.done).toEqual({ status: "completed" });
+		expect(h.events.filter(e => e.type === "run_end").map(e => e.data.status)).toEqual(["completed"]);
+		killAll(h);
+		await sup.stop("test");
+	});
+
+	it("still retries when the endpoint never appears within the wait", async () => {
+		const h = harness("ok", { env: { FAKE_STATUS_FAILS: "1000" } });
+		h.deps.endpointWaitMs = 1_000;
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-never");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect((await run.done).status).toBe("retry");
+		killAll(h);
+		await sup.stop("test");
 	});
 
 	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
