@@ -77,14 +77,14 @@ describe("trace logs observation", () => {
 		const result = await module.ops.trace_capture.handler({ action: "start" });
 		expect(result).toMatchObject({ ok: false, error: "denied" });
 		expect(approvals).toEqual(["trace_capture"]);
-		expect(fs.existsSync(path.join(dir, "s1.trace.jsonl"))).toBe(false);
+		expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.endsWith(".trace.jsonl")) : []).toEqual([]);
 	});
 
 	it("stops capture at the size limit with capture_end", async () => {
-		const { module, requests, dir, journal } = setup();
+		const { module, requests, journal } = setup();
 		const started = await module.ops.trace_capture.handler({ action: "start", maxBytes: 200 });
 		expect(started).toMatchObject({ ok: true, value: { bodiesIncluded: true } });
-		const file = path.join(dir, "s1.trace.jsonl");
+		const file = String((started as { value: { file: string } }).value.file);
 		expect(fs.statSync(file).mode & 0o777).toBe(0o600);
 		requests.begin(model).end();
 		const lines = fs
@@ -95,15 +95,36 @@ describe("trace logs observation", () => {
 		expect(lines.at(-1)).toMatchObject({ type: "capture_end", reason: "size_limit" });
 		expect(module.status?.()).toEqual({ traceCapture: null });
 		expect(journal.events(0, 10, 0)).toBeDefined();
+		// A stop after the capture ended on its own reports how it ended.
 		const stop = await module.ops.trace_capture.handler({ action: "stop" });
-		expect(stop.ok).toBe(false);
+		expect(stop).toMatchObject({ ok: true, value: { file, reason: "size_limit", alreadyStopped: true } });
+		// Further stops keep reporting the ended capture until a new one starts.
+		const again = await module.ops.trace_capture.handler({ action: "stop" });
+		expect(again).toMatchObject({ ok: true, value: { alreadyStopped: true } });
+	});
+
+	it("writes each capture to its own file", async () => {
+		const { module } = setup();
+		const first = (await module.ops.trace_capture.handler({ action: "start" })) as { value: { file: string } };
+		await module.ops.trace_capture.handler({ action: "stop" });
+		const second = (await module.ops.trace_capture.handler({ action: "start" })) as { value: { file: string } };
+		await module.ops.trace_capture.handler({ action: "stop" });
+		expect(second.value.file).not.toBe(first.value.file);
+		const starts = fs
+			.readFileSync(second.value.file, "utf8")
+			.trim()
+			.split("\n")
+			.filter(line => JSON.parse(line).type === "capture_start");
+		expect(starts).toHaveLength(1);
+		const stop = await module.ops.trace_capture.handler({ action: "stop" });
+		expect(stop).toMatchObject({ ok: false, error: "invalid_operation" });
 	});
 
 	it("captures request payloads and response frames, redacted, and only while capturing", async () => {
-		const { module, requests, dir } = setup();
+		const { module, requests } = setup();
 		const before = requests.begin(model);
 		before.recordPayload({ messages: ["not captured"] });
-		await module.ops.trace_capture.handler({ action: "start" });
+		const started = (await module.ops.trace_capture.handler({ action: "start" })) as { value: { file: string } };
 		const trace = requests.begin(model);
 		trace.recordPayload({ messages: [{ role: "user", content: "hello" }], api_key: "sk-ant-api03-secret" });
 		const hooks = trace.instrument({});
@@ -112,7 +133,7 @@ describe("trace logs observation", () => {
 		await module.ops.trace_capture.handler({ action: "stop" });
 		trace.recordPayload({ messages: ["after stop"] });
 		const bodies = fs
-			.readFileSync(path.join(dir, "s1.trace.jsonl"), "utf8")
+			.readFileSync(started.value.file, "utf8")
 			.trim()
 			.split("\n")
 			.map(line => JSON.parse(line))

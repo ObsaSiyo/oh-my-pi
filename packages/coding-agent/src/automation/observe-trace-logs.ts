@@ -85,6 +85,9 @@ function summarize(trace: RequestTrace, includeHeaders: boolean): Record<string,
 export function createTraceLogsObservation(ctx: ObservationContext, options: TraceLogsOptions = {}): ObservationModule {
 	const logFile = options.logFile ?? logger.currentLogFile;
 	let capture: Capture | undefined;
+	/** Result of the capture that ended on its own (size limit), reported by the next `stop`. */
+	let ended: Record<string, unknown> | undefined;
+	let captures = 0;
 
 	const stopCapture = (reason: CaptureEndReason): Record<string, unknown> | undefined => {
 		const active = capture;
@@ -96,6 +99,7 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		active.bytes += Buffer.byteLength(end);
 		fs.closeSync(active.fd);
 		const result = { file: active.file, bytes: active.bytes, reason, bodiesIncluded: true };
+		ended = reason === "user" ? undefined : result;
 		ctx.journal.emit("trace_capture", { state: "stopped", ...result }, undefined, {
 			key: "trace_capture",
 			state: "closed",
@@ -152,7 +156,9 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 		const sessionId = ctx.sessionId();
 		const dir = options.captureDir ?? automationJournalDir();
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-		const file = path.join(dir, `${sessionId}.trace.jsonl`);
+		// One file per capture: a new capture never appends to an earlier one, even within the same millisecond.
+		const file = path.join(dir, `${sessionId}.${Date.now()}-${++captures}.trace.jsonl`);
+		ended = undefined;
 		const fd = fs.openSync(file, "a", 0o600);
 		fs.fchmodSync(fd, 0o600);
 		const followed = new Set<() => void>();
@@ -236,9 +242,10 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 				handler: async args => {
 					if (args.action === "stop") {
 						const result = stopCapture("user");
-						return result
-							? { ok: true, value: result }
-							: { ok: false, error: "busy", message: "no trace capture is running" };
+						if (result) return { ok: true, value: result };
+						// The capture already ended on its own: report how it ended instead of failing.
+						if (ended) return { ok: true, value: { ...ended, alreadyStopped: true } };
+						return { ok: false, error: "invalid_operation", message: "no trace capture is running" };
 					}
 					if (args.action !== "start") return invalid('action must be "start" or "stop"');
 					const maxBytes = args.maxBytes === undefined ? DEFAULT_CAPTURE_BYTES : Number(args.maxBytes);

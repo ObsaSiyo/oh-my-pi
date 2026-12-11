@@ -2907,11 +2907,15 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	#deferLoopAutoSubmit(callback: () => void): void {
+		// One pending tick at a time: a re-arm replaces the previous timer instead of submitting twice.
+		clearTimeout(this.#loopAutoSubmitTimer);
 		// Brief delay so the user has a chance to press Esc between iterations.
 		this.#loopAutoSubmitTimer = setTimeout(() => {
 			this.#loopAutoSubmitTimer = undefined;
 			try {
-				if (!this.loopModeEnabled || !this.onInputCallback) return;
+				if (!this.loopModeEnabled) return;
+				// No prompt is waiting for input yet (a submission is still settling): hold the tick, do not drop it.
+				if (!this.onInputCallback) return this.#deferLoopAutoSubmit(callback);
 				callback();
 			} finally {
 				this.syncIdleMaintenanceView();
@@ -3001,7 +3005,11 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	#submitLoopPromptWhenReady(prompt: string): void {
-		if (!this.loopModeEnabled || this.loopPrompt !== prompt || !this.onInputCallback) return;
+		if (!this.loopModeEnabled || this.loopPrompt !== prompt) return;
+		if (!this.onInputCallback) {
+			this.#deferLoopAutoSubmit(() => this.#submitLoopPromptWhenReady(prompt));
+			return;
+		}
 		if (isLoopDurationExpired(this.loopLimit)) {
 			this.disableLoopMode("Loop time limit reached. Loop mode disabled.");
 			return;
@@ -3025,8 +3033,9 @@ export class InteractiveMode implements InteractiveModeContext {
 	}
 
 	async #loopIteration(action: "prompt" | "compact" | "reset", prompt: string): Promise<void> {
-		if (!this.loopModeEnabled || this.loopPrompt !== prompt || !this.onInputCallback) return;
+		if (!this.loopModeEnabled || this.loopPrompt !== prompt) return;
 		const defer = (): void => this.#deferLoopAutoSubmit(() => void this.#runLoopIteration(action, prompt));
+		if (!this.onInputCallback) return defer();
 		// A reset must not run alongside vibe mode, including its in-flight entry.
 		const vibeBlocksReset = (): boolean =>
 			action === "reset" && (this.vibeModeEnabled || this.#vibeModeEntry !== undefined);
@@ -3038,7 +3047,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		// A draft holds the iteration but never outlives the budget.
 		if (this.#composerHasDraft()) return defer();
 		// The gate precedes the budget consume (a halt never burns an iteration) and follows the blocked check.
-		if (this.loopCondition && !(await this.#passesLoopCondition(prompt))) return;
+		if (this.loopCondition && !(await this.#passesLoopCondition(prompt))) {
+			// The input prompt went away while the condition ran: retry once it is back instead of dropping the turn.
+			if (this.loopModeEnabled && this.loopPrompt === prompt && !this.onInputCallback) defer();
+			return;
+		}
 		// The gate awaited a child process: a turn or /vibe may have started meanwhile.
 		if (this.#isLoopIterationBlocked()) return defer();
 		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage);

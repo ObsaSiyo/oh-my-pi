@@ -317,6 +317,30 @@ describe("InteractiveMode loop auto-submit", () => {
 		expect(resolved.map(input => input.text)).toEqual(["/skill:recap go"]);
 	});
 
+	// An automation `loop-start` can arm the loop while the main loop is still settling a
+	// submission: the tick waits for the input prompt instead of being dropped.
+	it("holds a loop tick that fires before the input prompt exists, then submits it once", async () => {
+		const limit = { kind: "iterations", initial: 3, remaining: 3 } as const;
+		mode.loopModeEnabled = true;
+		mode.loopLimit = { ...limit };
+		mode.setLoopPrompt("check progress");
+		mode.armLoopAutoSubmit();
+
+		await tick();
+		await tick();
+		expect(mode.loopLimit).toEqual(limit);
+
+		const resolved: SubmittedUserInput[] = [];
+		mode.onInputCallback = input => {
+			mode.onInputCallback = undefined;
+			resolved.push(input);
+		};
+		await tick();
+		await tick();
+		expect(resolved.map(input => input.text)).toEqual(["check progress"]);
+		expect(mode.loopLimit).toEqual({ ...limit, remaining: 2 });
+	});
+
 	// A plain loop prompt paints an optimistic user row; a skill's row comes from
 	// the dispatched custom message instead.
 	it.each([
