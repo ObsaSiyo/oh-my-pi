@@ -149,26 +149,34 @@ export function createSkillDescriptionCompressor(
 			let attempted: MeasuredUsage | undefined;
 			let response: AssistantMessage;
 			try {
-				response = await instrumentedCompleteSimple(
-					model,
-					{
-						messages: [{ role: "user", content: request, timestamp: Date.now() }],
-					},
-					forwardRequestFrames(hooks, "skill_description", model, {
-						apiKey: registry.resolver(model, options.sessionId),
-						sessionId: options.sessionId,
-						maxTokens: 1024,
-						disableReasoning: true,
-						temperature: 0,
-						signal: AbortSignal.any([AbortSignal.timeout(30_000), refused.signal]),
-						beforeDispatch: gate ? refuseAttempt : undefined,
-						fetch: gate ? transportFetch(model, undefined, refuseAttempt) : undefined,
-						onAttempt: message => {
-							gate?.record(message.usage.cost.total);
-							journal?.(message, request);
-						},
-					}),
-					{ telemetry: options.getTelemetry?.(), oneshotKind: options.oneshotKind ?? "skill_description" },
+				response = await sendThroughGate(
+					gate,
+					{ model, context, options: { maxTokens: 1024 } },
+					() =>
+						instrumentedCompleteSimple(
+							model,
+							context,
+							forwardRequestFrames(hooks, "skill_description", model, {
+								apiKey: registry.resolver(model, options.sessionId),
+								sessionId: options.sessionId,
+								maxTokens: 1024,
+								disableReasoning: true,
+								temperature: 0,
+								signal: AbortSignal.any([AbortSignal.timeout(30_000), refused.signal]),
+								beforeDispatch: gate ? refuseAttempt : undefined,
+								fetch: gate ? transportFetch(model, undefined, refuseAttempt) : undefined,
+								onAttempt: message => {
+									const usage = measuredUsage(message);
+									attempted = attempted
+										? { usd: attempted.usd + usage.usd, tokens: attempted.tokens + usage.tokens }
+										: usage;
+									gate?.record(message.usage.cost.total);
+									journal?.(message, request);
+								},
+							}),
+							{ telemetry: options.getTelemetry?.(), oneshotKind: options.oneshotKind ?? "skill_description" },
+						),
+					() => attempted,
 				);
 			} catch (error) {
 				if (refused.signal.aborted) throw refused.signal.reason;

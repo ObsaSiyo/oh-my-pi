@@ -7,6 +7,7 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessageEventStream, ServiceTier, StoredAuthCredential } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
+import { type ReserveResult, requestUpperBound, reserveRefusal, type UpperBound } from "../../budget/workflow-gate";
 import { type ArtifactManagerApi, writeArtifact } from "../../session/artifacts";
 import type { AgentStorageApi, ModelPerfSample, ModelPerfStats } from "../../session/agent-storage";
 import {
@@ -170,6 +171,25 @@ export class RemoteCostGate extends remoteClass<CostGateProtocol>()({ spent: "ge
 
 	admit(): void {
 		admitThroughGate(this);
+	}
+
+	/** Reserves on main's gate, which holds the session's workflow link. */
+	async admitRequest(
+		model: Parameters<StreamFn>[0],
+		context: RequestContext,
+		options?: RequestOptions,
+	): Promise<RequestAdmission | undefined> {
+		const result = await this.#remote.call(
+			"reserve",
+			crypto.randomUUID(),
+			requestUpperBound(model, context, options),
+		);
+		if (!result.admitted) throw new CostCapError(reserveRefusal(result));
+		if (!result.linked) return undefined;
+		const { workflowId, operationId } = result;
+		return {
+			settle: usage => this.#remote.notify("settle", workflowId, operationId, usage),
+		};
 	}
 
 	/** Ordered ahead of any later {@link check} on the same link, so the next request sees the cost. */
