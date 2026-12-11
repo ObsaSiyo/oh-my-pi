@@ -26,6 +26,10 @@ export interface BudgetSnapshot {
 	provenance: Provenance;
 	status: BudgetSnapshotStatus;
 	stopReason?: string;
+	/** Spending policy (B8); frugal unless the envelope says standard. */
+	policy?: "frugal" | "standard";
+	maxLiveCalls?: number;
+	maxSubagents?: number;
 }
 
 export async function budgetSnapshot(workflowId: string, dir: string = budgetsDir()): Promise<BudgetSnapshot> {
@@ -47,6 +51,9 @@ export async function budgetSnapshot(workflowId: string, dir: string = budgetsDi
 		remaining: balance.remaining,
 		provenance,
 		status: "unknown",
+		policy: envelope?.policy ?? "frugal",
+		...(envelope?.maxLiveCalls !== undefined ? { maxLiveCalls: envelope.maxLiveCalls } : {}),
+		...(envelope?.maxSubagents !== undefined ? { maxSubagents: envelope.maxSubagents } : {}),
 	};
 	if (read.state === "unknown") {
 		snapshot.stopReason = `budget_${read.reason}`;
@@ -75,7 +82,7 @@ export function formatBudgetSegment(snapshot: BudgetSnapshot): string {
 	const used = snapshot.ceiling - snapshot.remaining;
 	const fmt = (n: number): string => (snapshot.unit === "tokens" ? `${Math.round(n)}` : `$${n.toFixed(2)}`);
 	const label = snapshot.status === "active" ? "" : ` ${snapshot.status}`;
-	return `budget ${fmt(used)}/${fmt(snapshot.ceiling)}${label}`;
+	return `budget ${fmt(used)}/${fmt(snapshot.ceiling)}${label}${(snapshot.policy ?? "frugal") === "frugal" ? " · frugal" : ""}`;
 }
 
 /** Multi-line `/budget show` text. */
@@ -83,6 +90,7 @@ export function describeBudgetSnapshot(s: BudgetSnapshot): string {
 	const unit = s.unit ?? "";
 	const lines = [
 		`Budget ${s.workflowId}: ${s.status}${s.stopReason ? ` (${s.stopReason})` : ""}`,
+		`  policy ${s.policy ?? "frugal"}${(s.policy ?? "frugal") === "frugal" ? " (spend the minimum; the ceiling is a backstop)" : ""} · ${s.ceiling - s.remaining} of ${s.ceiling} ${unit} spent${s.maxLiveCalls !== undefined ? ` · max ${s.maxLiveCalls} live calls` : ""}${s.maxSubagents !== undefined ? ` · max ${s.maxSubagents} subagents` : ""}`,
 		`  ceiling ${s.ceiling} ${unit}, remaining ${s.remaining} ${unit}`,
 		`  reserved ${s.reserved}, measured ${s.measured}, estimated ${s.estimated}, unknown ops ${s.unknown}`,
 		`  provenance ${s.provenance}${s.scope ? `, scope ${s.scope}` : ""}${s.period ? `, from ${s.period.start}${s.period.end ? ` to ${s.period.end}` : ""}` : ""}`,

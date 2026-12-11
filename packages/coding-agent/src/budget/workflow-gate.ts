@@ -190,6 +190,9 @@ export class WorkflowGate implements CostGateApi {
 	 * an in-process lock per workflow, and the envelope revision re-read before the ledger append
 	 * (a revision changed by another process retries the admission against the new envelope).
 	 */
+	/** Live calls admitted by this gate (B8 `maxLiveCalls`). */
+	#liveCalls = 0;
+
 	async reserve(operationId: string, bound: UpperBound): Promise<ReserveResult> {
 		const workflowId = this.#workflowId();
 		if (workflowId === undefined) return { admitted: true, linked: false };
@@ -212,6 +215,9 @@ export class WorkflowGate implements CostGateApi {
 					return refuse(`budget is unknown (${read.reason}); a budget decision is required.`);
 				if (!isAdmissionOpen(read)) return refuse(`budget is ${read.envelope.status}.`);
 				const envelope = read.envelope;
+				// B8: live calls allowed per gate (a bot child's session run); refused before any reservation.
+				if (envelope.maxLiveCalls !== undefined && this.#liveCalls >= envelope.maxLiveCalls)
+					return refuse(`the ${envelope.maxLiveCalls} live model call${envelope.maxLiveCalls === 1 ? "" : "s"} this budget allows per run are used.`);
 				const amount = boundFor(envelope.unit, bound);
 				if (amount === undefined) {
 					return refuse(
@@ -244,6 +250,7 @@ export class WorkflowGate implements CostGateApi {
 					amount,
 					revision: envelope.revision,
 				});
+				this.#liveCalls++;
 				return { admitted: true, linked: true, workflowId, operationId, amount };
 			}
 			return refuse("the budget envelope kept changing during admission.");

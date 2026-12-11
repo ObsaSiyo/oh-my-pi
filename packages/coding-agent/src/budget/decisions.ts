@@ -10,6 +10,7 @@ import {
 	type BudgetScope,
 	type BudgetUnit,
 	budgetsDir,
+	type EnvelopePolicy,
 	type EnvelopeRead,
 	readEnvelope,
 	reviseEnvelope,
@@ -36,6 +37,10 @@ export interface EnvelopeSpec {
 	ceiling: number;
 	horizonEnd?: string;
 	allowedEffects?: string[];
+	/** Default frugal. */
+	policy?: EnvelopePolicy;
+	maxLiveCalls?: number;
+	maxSubagents?: number;
 }
 
 export class BudgetApprovalError extends Error {
@@ -84,6 +89,9 @@ export async function createEnvelope(
 		approvedAt: now,
 		approvedBy: proof.approvalId,
 		status: "active",
+		policy: spec.policy ?? "frugal",
+		...(spec.maxLiveCalls !== undefined ? { maxLiveCalls: spec.maxLiveCalls } : {}),
+		...(spec.maxSubagents !== undefined ? { maxSubagents: spec.maxSubagents } : {}),
 	};
 	await writeEnvelope(envelope, dir);
 	session.linkWorkflow(spec.workflowId);

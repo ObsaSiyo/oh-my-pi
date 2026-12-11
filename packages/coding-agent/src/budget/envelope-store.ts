@@ -5,6 +5,8 @@ import { getConfigRootDir, isEnoent, logger } from "@oh-my-pi/pi-utils";
 export type BudgetScope = "session" | "workflow" | "child-group";
 export type BudgetUnit = "usd" | "tokens";
 export type EnvelopeStatus = "active" | "exhausted" | "closed";
+/** `frugal` (the default): spend the minimum the task needs; `standard`: no such policy. */
+export type EnvelopePolicy = "frugal" | "standard";
 
 export interface WorkflowEnvelope {
 	workflowId: string;
@@ -18,6 +20,12 @@ export interface WorkflowEnvelope {
 	approvedAt: string;
 	approvedBy: string;
 	status: EnvelopeStatus;
+	/** Absent on envelopes that predate it: `frugal`. */
+	policy?: EnvelopePolicy;
+	/** Live model calls allowed per session run; undefined = no limit. */
+	maxLiveCalls?: number;
+	/** Subagents allowed at once; undefined = no limit. */
+	maxSubagents?: number;
 }
 
 export type EnvelopeRead =

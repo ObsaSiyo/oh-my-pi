@@ -15,10 +15,33 @@ import {
 	raiseEnvelope,
 	showEnvelope,
 } from "./decisions";
-import type { BudgetUnit } from "./envelope-store";
+import type { BudgetUnit, EnvelopePolicy } from "./envelope-store";
 import { budgetSnapshot, describeBudgetSnapshot } from "./visibility";
 
-export const BUDGET_USAGE = "Usage: /budget create <ceiling> [usd|tokens] | raise <ceiling> | close | show";
+export const BUDGET_USAGE =
+	"Usage: /budget create <ceiling> [usd|tokens] [--policy frugal|standard] [--max-calls n] [--max-subagents n] | raise <ceiling> | close | show";
+
+/** `--policy`, `--max-calls` and `--max-subagents` of `/budget create`; a string is a usage error. */
+export function parseCreateFlags(
+	words: readonly string[],
+): { policy?: EnvelopePolicy; maxLiveCalls?: number; maxSubagents?: number } | string {
+	const out: { policy?: EnvelopePolicy; maxLiveCalls?: number; maxSubagents?: number } = {};
+	for (let i = 0; i < words.length; i++) {
+		const flag = words[i];
+		const value = words[i + 1];
+		if (flag === "--policy") {
+			if (value !== "frugal" && value !== "standard") return "--policy takes frugal or standard";
+			out.policy = value;
+		} else if (flag === "--max-calls" || flag === "--max-subagents") {
+			const n = Number(value);
+			if (!Number.isInteger(n) || n < 0) return `${flag} takes a non-negative integer`;
+			if (flag === "--max-calls") out.maxLiveCalls = n;
+			else out.maxSubagents = n;
+		} else continue;
+		i++;
+	}
+	return out;
+}
 
 /** How long the confirmation stays open before it counts as a timeout. */
 const CONFIRM_TIMEOUT_MS = 120_000;
@@ -55,7 +78,9 @@ export async function runBudgetCommand(host: BudgetCommandHost, args: string): P
 			}
 			case "create": {
 				const ceiling = Number(rest[0]);
-				const unit = (rest[1] ?? "usd") as BudgetUnit;
+				const unit = (rest[1]?.startsWith("--") ? "usd" : (rest[1] ?? "usd")) as BudgetUnit;
+				const flags = parseCreateFlags(rest.slice(1));
+				if (typeof flags === "string") return host.showError(flags);
 				if (!Number.isFinite(ceiling) || ceiling <= 0 || (unit !== "usd" && unit !== "tokens")) {
 					return host.showError(BUDGET_USAGE);
 				}
@@ -67,7 +92,7 @@ export async function runBudgetCommand(host: BudgetCommandHost, args: string): P
 					`Create budget ${workflowId} with a ceiling of ${ceiling} ${unit}.`,
 				);
 				const envelope = await createEnvelope(
-					{ workflowId, owner: os.userInfo().username, scope: "workflow", unit, ceiling },
+					{ workflowId, owner: os.userInfo().username, scope: "workflow", unit, ceiling, ...flags },
 					{ approvalId },
 					host.approvals,
 					host.sessionManager,
