@@ -2,6 +2,8 @@
 
 `omp automation` sends prompts to, and reads and controls `/loop` and `/schedule` in, an interactive session (or an RPC host that turned it on with `set_automation`) you already have open, from another terminal on the same machine. Nothing leaves your machine: no relay, no network port.
 
+For agents that keep working without an open session, see [Bots](bots.md).
+
 ## Enable it
 
 The endpoint is off by default. Inside a session, `/automation on` publishes it for that session, `/automation off` withdraws it, and `/automation` shows whether it is on and the session id. To have every new session publish it, run `omp config set automation.localEndpoint true`.

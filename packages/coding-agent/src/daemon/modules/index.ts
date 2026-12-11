@@ -2,6 +2,7 @@
 import type { DaemonModule } from "../module";
 import { agentsModule } from "./agents";
 import { blobModule } from "./blob";
+import { botsModule } from "./bots";
 import { disasmModule } from "./disasm";
 import { inferModule } from "./infer";
 import { lspModule } from "./lsp";
@@ -26,4 +27,5 @@ export const DAEMON_MODULES: readonly DaemonModule[] = [
 	mcpModule,
 	transcriptsModule,
 	perfModule,
+	botsModule,
 ];

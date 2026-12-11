@@ -1,0 +1,114 @@
+/**
+ * Shared record types for durable agents ("bots"). Owned by the store slice; other slices import these.
+ */
+export type BotId = string;
+
+export type BotState = "idle" | "running" | "waiting_approval" | "paused" | "failed";
+
+export interface BotRecord {
+	id: BotId;
+	/** Unique per user, `[a-z0-9-]{1,40}`. */
+	name: string;
+	/** Instructions, at most 8 KiB. */
+	role: string;
+	/** The agent's workspace (worktree path). */
+	cwd: string;
+	/** Source repo the worktree came from. */
+	repo?: string;
+	model?: string;
+	thinking?: string;
+	/** `undefined` = omp defaults. */
+	toolAllowlist?: string[];
+	/** Linked budget envelope (src/budget). */
+	workflowId?: string;
+	/** Current session; updated on /new. */
+	sessionFile?: string;
+	state: BotState;
+	createdAt: number;
+	updatedAt: number;
+	revision: number;
+}
+
+export interface WakeRecord {
+	id: string;
+	botId: BotId;
+	dueAt: number;
+	source: { kind: "routine" | "schedule" | "loop" | "goal" | "trigger" | "message" | "manual"; ref?: string };
+	prompt: string;
+	/** Also the endpoint idempotency key. */
+	requestId: string;
+	status: "pending" | "delivering" | "delivered" | "missed" | "cancelled" | "failed";
+	attempts: number;
+	lastError?: string;
+}
+
+export type TriggerSpec =
+	| { kind: "file"; path: string }
+	| { kind: "git_push"; repo: string; branch?: string }
+	| { kind: "webhook"; name: string }
+	| { kind: "message"; from?: string };
+
+export interface RoutineRecord {
+	id: string;
+	botId: BotId;
+	name: string;
+	schedule:
+		| { kind: "interval"; everyMs: number }
+		| { kind: "cron"; expr: string }
+		| { kind: "trigger"; trigger: TriggerSpec };
+	prompt: string;
+	goal?: boolean;
+	allowedEffects: string[];
+	perRunBudget?: number;
+	catchUp: "run_once" | "skip" | "run_all";
+	catchUpMax?: number;
+	enabled: boolean;
+	approvedAt?: number;
+	approvalId?: string;
+}
+
+export interface InboxItem {
+	id: string;
+	botId: BotId;
+	kind: string;
+	title: string;
+	/** At most 4000 chars. */
+	effect: string;
+	createdAt: number;
+	expiresAt: number;
+	status: "pending" | "approved" | "denied" | "timeout";
+	decidedAt?: number;
+	decidedBy?: string;
+}
+
+export type BotEventType =
+	| "wake_due"
+	| "wake_delivered"
+	| "wake_missed"
+	| "run_start"
+	| "run_end"
+	| "approval_open"
+	| "approval_end"
+	| "memory_write"
+	| "artifact"
+	| "handoff_in"
+	| "handoff_out"
+	| "takeover"
+	| "handback"
+	| "budget_pause"
+	| "supervisor_start"
+	| "interrupted";
+
+export interface BotEvent {
+	ts: number;
+	botId: BotId;
+	type: BotEventType;
+	data: Record<string, unknown>;
+}
+
+/** `omp bot <action>` plug-in entry; each slice exports `actions: Record<string, BotAction>`. */
+export type BotFlags = Record<string, string | boolean | undefined>;
+export interface BotAction {
+	summary: string;
+	run(args: string[], flags: BotFlags): Promise<number>;
+}

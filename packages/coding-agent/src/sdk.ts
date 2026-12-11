@@ -405,6 +405,9 @@ import { createRatchetPrelude } from "./ratchet/prelude-definition";
 import { createArchivePrelude } from "./archive/prelude-definition";
 import { ToolContextStore, type ToolSecretBoundary } from "./tools/context";
 import { isIrcEnabled } from "./irc/messaging";
+import { defaultCollabDeps } from "./durable/cli/surfaces";
+import { attachLocalBotReceivers } from "./durable/collab";
+import { openBotStore } from "./durable/store";
 import { imageGenTool } from "./tools/image-gen";
 import { isFindEnabled } from "./tools/jfind";
 import { wrapToolWithMetaNotice } from "./tools/output-meta";
@@ -5327,6 +5330,26 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			model => resolveProviderFileCredential(modelRegistry, model, providerSessionId),
 		);
 		disposeCallbacks.add(() => blobBroker.dispose());
+		// Live top-level sessions reach durable bots over IRC (`agent://<bot>`): each bot id and name gets a
+		// receiver that turns a message into a handoff wake. No bots dir → nothing is opened or attached.
+		if (!isSubagentSession && isIrcEnabled(settings, options.taskDepth ?? 0, isSubagentSession)) {
+			let detachBots: (() => void) | undefined;
+			let disposed = false;
+			disposeCallbacks.add(() => {
+				disposed = true;
+				detachBots?.();
+			});
+			const botStore = openBotStore();
+			void (async () => {
+				if ((await botStore.list()).length === 0 || disposed) return;
+				const detach = await attachLocalBotReceivers(IrcBus.global(), {
+					...defaultCollabDeps(),
+					listBots: () => botStore.list(),
+				});
+				if (disposed) detach();
+				else detachBots = detach;
+			})().catch(err => logger.warn("durable bot receivers not attached", { error: String(err) }));
+		}
 		// Always installed; the getter-backed options are snapshotted per request,
 		// so `snapcompact.*` changes apply on the next call (a no-op while both are off).
 		const snapcompactInline = new SnapcompactInlineTransformer(

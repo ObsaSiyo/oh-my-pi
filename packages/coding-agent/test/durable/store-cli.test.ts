@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { $ } from "bun";
+import { mergeActionTables, parseBotArgv, runBot } from "../../src/commands/bot";
+import { openBotStore, setBotsRoot } from "../../src/durable/store";
+
+let tmp: string;
+let root: string;
+beforeEach(() => {
+	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bot-cli-")));
+	root = path.join(tmp, "bots");
+	setBotsRoot(root);
+});
+afterEach(() => {
+	setBotsRoot(undefined);
+	fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+async function omp(...argv: string[]): Promise<{ code: number; out: string; err: string }> {
+	const out: string[] = [];
+	const err: string[] = [];
+	const o = spyOn(process.stdout, "write").mockImplementation(c => (out.push(String(c)), true));
+	const e = spyOn(process.stderr, "write").mockImplementation(c => (err.push(String(c)), true));
+	try {
+		const code = await runBot(argv);
+		return { code, out: out.join(""), err: err.join("") };
+	} finally {
+		o.mockRestore();
+		e.mockRestore();
+	}
+}
+
+describe("omp bot argv parsing", () => {
+	it("separates positionals, valued flags and boolean flags", () => {
+		expect(parseBotArgv(["rm", "--yes", "alpha", "--role=x y", "--model", "m"])).toEqual({
+			action: "rm",
+			args: ["alpha"],
+			flags: { yes: true, role: "x y", model: "m" },
+		});
+	});
+});
+
+describe("omp bot store actions", () => {
+	it("creates, lists, shows, renames and removes a bot", async () => {
+		const created = await omp("create", "alpha", "--role", "be helpful", "--cwd", tmp, "--json");
+		expect(created.code).toBe(0);
+		const bot = JSON.parse(created.out);
+		expect(bot).toMatchObject({ name: "alpha", role: "be helpful", cwd: tmp, state: "idle" });
+
+		expect((await omp("create", "alpha", "--role", "r", "--cwd", tmp)).code).toBe(1);
+		expect(JSON.parse((await omp("list", "--json")).out).map((b: { name: string }) => b.name)).toEqual(["alpha"]);
+		expect((await omp("list")).out).toContain("alpha");
+		const shown = JSON.parse((await omp("show", "alpha", "--json")).out);
+		expect(shown.bot.id).toBe(bot.id);
+
+		expect((await omp("rename", "alpha", "beta")).code).toBe(0);
+		expect((await omp("show", "alpha")).code).toBe(1);
+
+		const refused = await omp("rm", "beta");
+		expect(refused.code).toBe(2);
+		expect(refused.err).toMatch(/--yes/);
+		expect((await omp("rm", "beta", "--yes")).code).toBe(0);
+		expect(await openBotStore().list()).toEqual([]);
+	});
+
+	it("creates a worktree workspace from --repo and removes it on rm --yes", async () => {
+		const repo = path.join(tmp, "repo");
+		fs.mkdirSync(repo);
+		await $`git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m init`.cwd(repo);
+		const bot = JSON.parse((await omp("create", "alpha", "--role", "r", "--repo", repo, "--json")).out);
+		expect(bot.repo).toBe(repo);
+		expect(fs.existsSync(path.join(bot.cwd, ".git"))).toBe(true);
+		expect((await $`git branch --show-current`.cwd(bot.cwd).text()).trim()).toBe("bot/alpha");
+		expect((await omp("rm", "alpha", "--yes")).code).toBe(0);
+		expect(fs.existsSync(bot.cwd)).toBe(false);
+		expect(await $`git worktree list`.cwd(repo).text()).not.toContain(bot.cwd);
+	});
+
+	it("manages memory and lists artifacts", async () => {
+		await omp("create", "alpha", "--role", "r", "--cwd", tmp);
+		const added = await omp("memory", "alpha", "add", "--kind", "fact", "--key", "lang", "--text", "ts", "--json");
+		expect(added.code).toBe(0);
+		const entry = JSON.parse(added.out);
+		expect(entry.source).toEqual({ kind: "owner" });
+		expect((await omp("memory", "alpha")).out).toContain("lang");
+		expect((await omp("memory", "alpha", "context")).out).toContain("[fact lang] ts");
+		expect((await omp("memory", "alpha", "edit", entry.id, "--text", "rust")).code).toBe(0);
+		expect((await omp("memory", "alpha", "rm", entry.id)).code).toBe(0);
+		expect(JSON.parse((await omp("memory", "alpha", "--json")).out)).toEqual([]);
+		expect(JSON.parse((await omp("artifacts", "alpha", "--json")).out)).toEqual([]);
+	});
+
+	it("reports unknown actions", async () => {
+		const r = await omp("frobnicate");
+		expect(r.code).toBe(2);
+		expect(r.err).toContain("create");
+	});
+});
+
+describe("omp bot action tables", () => {
+	it("refuses two slices defining the same action", () => {
+		const action = { summary: "s", run: async () => 0 };
+		expect(() => mergeActionTables({ store: { status: action }, surfaces: { status: action } })).toThrow(
+			/"status" is defined by both store and surfaces/,
+		);
+		expect(Object.keys(mergeActionTables({ a: { x: action }, b: { y: action } }))).toEqual(["x", "y"]);
+	});
+});

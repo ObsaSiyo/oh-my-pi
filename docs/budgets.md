@@ -2,6 +2,8 @@
 
 A workflow budget is an owner-approved spending envelope shared by every session linked to one workflow: the parent session, its subagents and child sessions, scheduled prompts and `/loop` replays. It sits on top of the existing per-session limits; `session.warnCost`/`session.maxCost` (`--warn-cost`/`--max-cost`) and the `/goal` token budget behave exactly as before.
 
+Durable bots link to an envelope with `omp bot create --workflow <id>`; see [Bots](bots.md#budgets).
+
 ## Envelopes
 
 An envelope records the workflow id, owner, scope, unit (`usd` or `tokens`), horizon (start, optional end), ceiling, revision, status (`active`, `exhausted`, `closed`) and who approved it. Envelopes live under `<config root>/budgets/` as `<workflowId>.json` (file mode 0600, directory 0700).
