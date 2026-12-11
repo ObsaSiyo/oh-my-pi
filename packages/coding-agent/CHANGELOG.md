@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- RPC `get_budget`: `ceiling` (like `remaining`) may now be `null`, for a session cost ledger with no workflow budget; `get_budget` returns that snapshot instead of `null` for an unlinked session that has recorded cost
+
 ### Added
 
 - `omp automation` queues prompts and controls `/goal`, `/loop` and `/schedule` in a running interactive session through an owner-only local endpoint, turned on per session with `/bot on` or for every session with `automation.localEndpoint`; anything that starts model turns asks for confirmation at the host terminal. RPC gains `schedule_list`/`schedule_add`/`schedule_cancel` and `loop_start`/`loop_stop`/`loop_status`
@@ -9,7 +13,13 @@
 - Extension hooks: `subagent_start`/`subagent_progress`/`subagent_end`, `cost_warning`, `cost_cap_refused`, `request_admission` (can refuse a model request), `provider_frame`, `job_start`/`job_end`, `todos_changed`, `queue_update`, `schedule_added`/`schedule_due`/`schedule_dropped`, `loop_iteration`, `model_changed`, `thinking_level_changed`, `irc_message`, `dialog_opened`/`dialog_closed` and `automation_request` (can allow or deny `omp automation` requests)
 - Trace capture records request and response bodies of subagents on worker threads too
 - Workflow budgets: `/budget create|raise|close|show` sets an owner-approved spending envelope shared by a session, its subagents, scheduled prompts and loops; raising always needs a fresh approval. Admission refuses turns once the envelope is used up, unknown or the model price is unknown, and stops schedules and loops as `stopped` rather than completed. Spend is shown in the status line, `omp automation` status, RPC `get_budget` and endpoint ops `budget_show`/`budget_raise`. See `docs/budgets.md`
+- Cost accounting: every recorded charge names its price (model, catalog revision, rates) and provenance (`provider-measured`, `catalog-estimate` or `unknown`); unpriced models count as unknown, never $0. Charges are attributed per operation and channel (main, subagent, compaction, advisor, background, retry, scheduled, loop) and counted once. Sessions without a workflow budget record cost in `<config root>/costs/`, and `/budget show`, RPC `get_budget` and the status line show it. See `docs/budgets.md`
 - Bots (unattended automation) in `omp automation`: named agents with their own worktree, memory, versioned artifacts, wakes and approved routines (interval, cron, file, git push, webhook, message), run by a local supervisor (`omp automation serve`, `--daemon`, launchd `install`) that delivers wakes through the automation endpoint, with inbox items in `omp automation approvals`, budget pauses, takeover/handback, handoffs and groups, `agent://<bot>` over IRC, `bots`, `--bot <name>` on session actions (e.g. `events --follow --bot`), bot events in the automation journal, audit export and an opt-in token-scoped HTTP adapter on 127.0.0.1. See `docs/automation.md`
+
+### Changed
+
+- Cost reports show the remaining amount as unknown when earlier charges are missing (sessions resumed from before cost recording) or unknown; aborted streams are settled with their reported usage as partial; charges that arrive after a budget stopped are counted while it stays stopped; reports list what they exclude (external commands, unmetered providers, charges outside omp)
+- A refused queued or scheduled prompt is reported with its lifecycle (`dropped`, or `failed` when sending a due scheduled prompt threw), never as completed or retried
 
 ## [19.4.11] - 2026-12-10
 

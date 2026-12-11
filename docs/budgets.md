@@ -54,6 +54,20 @@ Once the envelope is exhausted, due scheduled prompts are dropped without being 
 
 One snapshot feeds every surface: `/budget show`, `omp automation` status, RPC `get_budget` and the status-line segment (`budget $1.20/$5.00 stopped`), shown in the `default` preset while the session is linked to a workflow (add `budget` to the segments of other presets or a custom layout). It reports scope, unit, period, ceiling, reserved, measured, estimated, unknown operations, remaining (negative after an overrun), provenance and status (`active`, `stopped`, `closed`, `unknown`). It carries no owner, approver or account identity. Budget events (`budget_reserve`, `budget_settle`, `budget_refused`, `budget_revised`, `budget_interrupted`) appear in the automation event journal.
 
+## Cost accounting
+
+Every charge omp records names its price: provider, model, the price-catalog revision, currency (USD), the input, output, cache-read and cache-write rates, and when it was priced. Cached input is charged at that model's own cache rates. A model whose catalog prices are missing or all zero is **unknown**, never free: its usage is recorded as an unknown charge, not as $0, and a later catalog change never rewrites an amount already written. Each charge has a provenance: `provider-measured` when the provider itself reported the charge, `catalog-estimate` when omp priced reported usage from the catalog, or `unknown`.
+
+Each model request is one operation, tagged with its session, the operation that started it (for a subagent, the turn that spawned it) and a channel: `main`, `subagent`, `side:compaction`, `side:advisor`, `side:background`, `retry`, `scheduled` or `loop`. A subagent's spend is counted once, under its own operation, so totals never count it twice. Operation ids survive resume and are passed to subagents in other processes.
+
+A session not linked to a workflow budget still records its cost, in a per-session ledger at `<config root>/costs/<rootSessionId>.ledger.jsonl` (mode 0600, same format as workflow ledgers). Sessions that predate it have no rows for their earlier turns: on resume, those assistant messages are reported as a historical gap with a count, never filled in as charges. While there is a gap, an unknown charge, or no ceiling, the remaining amount is shown as unknown (`?` in the status line) instead of a balance that might be wrong.
+
+A stream that is aborted or fails is settled with whatever usage the provider reported and labeled partial. A charge that arrives after a workflow budget stopped is still counted, overrun included, but the workflow stays `stopped`. Every report lists what it does not cover: external commands, unmetered providers and charges made outside omp.
+
+`/budget show`, RPC `get_budget` and the status line (`cost $0.88?` for an unlinked session) show per-channel and per-operation totals, provenance counts, exclusions, the historical gap and current warnings (`historical_gap`, `unknown_charges`, `partial_charges`, `overrun`). They also work for an unlinked session once it has recorded cost; `get_budget` then reports `source: "session"` with `ceiling: null`. A prompt refused before it was sent is handed back with lifecycle `dropped`; a due scheduled prompt whose send threw is handed back as `failed` and its `schedule_dropped` reason is `failed`. Neither is reported as completed or retried silently.
+
+This is accounting, not a billing cap. omp reads no provider invoices or account usage and sets no provider billing limits; the existing `--warn-cost`, `--max-cost` and RPC `cost_cap` behavior is unchanged.
+
 ## Non-goals
 
 Pi-durable's per-instance `createBudget` token budget (a warning at 80%, sends refused once exceeded) served as a design reference only. Workflow budgets add no second scheduler — scheduled prompts and loops keep their existing runners and only consult admission — and claim no provider-account authority: the envelope limits what omp spends, it does not read or set provider billing limits.

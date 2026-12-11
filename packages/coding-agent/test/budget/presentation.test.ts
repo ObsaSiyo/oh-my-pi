@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { ObservationJournal } from "@oh-my-pi/pi-coding-agent/automation/observation";
 import { ApprovalRegistry } from "@oh-my-pi/pi-coding-agent/automation/observe-control";
 import { runBudgetCommand } from "@oh-my-pi/pi-coding-agent/budget/budget-command";
 import { budgetsDir, type WorkflowEnvelope, writeEnvelope } from "@oh-my-pi/pi-coding-agent/budget/envelope-store";
@@ -83,7 +84,7 @@ async function showText(m: TestManager): Promise<string> {
 	let shown = "";
 	await runBudgetCommand(
 		{
-			approvals: new ApprovalRegistry(),
+			approvals: new ApprovalRegistry(new ObservationJournal("s1", { dir: null })),
 			sessionManager: m as never,
 			confirm: async () => false,
 			showStatus: text => {
