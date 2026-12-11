@@ -88,6 +88,41 @@ function scheduleCancelReply(target: string, scheduler: PromptScheduler): string
 		: `No scheduled prompt #${id}; /schedule lists them.`;
 }
 
+/** `/automation [status|on|off]`: show or toggle this session's local automation endpoint. */
+function handleAutomationTui(command: ParsedSlashCommand, runtime: TuiSlashCommandRuntime): void {
+	const { ctx } = runtime;
+	const action = command.args.trim().toLowerCase() || "status";
+	clearSubmittedText(runtime);
+	if (action === "on" || action === "off") {
+		const enabling = action === "on";
+		if (ctx.automationEndpointState().enabled === enabling) {
+			ctx.showStatus(`Automation endpoint is already ${action}.`);
+			return;
+		}
+		ctx.setAutomationEndpointEnabled(enabling, true);
+		if (!enabling) ctx.showStatus("Automation endpoint off.");
+		return;
+	}
+	if (action !== "status") {
+		ctx.showWarning("Usage: /automation [status|on|off]");
+		return;
+	}
+	const { enabled, endpoint } = ctx.automationEndpointState();
+	const lines = enabled
+		? [
+				`Automation endpoint: ${endpoint ? "on" : "starting"} (pid ${process.pid})`,
+				`Session: ${ctx.sessionManager.getSessionId()}`,
+				"Control it from another terminal: omp automation status",
+				"Turn off for this session: /automation off",
+			]
+		: [
+				"Automation endpoint: off",
+				"Turn on for this session: /automation on",
+				"Turn on for new sessions: omp config set automation.localEndpoint true",
+			];
+	ctx.showStatus(lines.join("\n"));
+}
+
 /**
  * `/schedule`: list, cancel, or schedule the prompt written after the time. A prompt that
  * cannot be scheduled stays in the editor so a long draft is never lost to a typo in the time.
@@ -433,6 +468,21 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			return count === 0 ? undefined : `Scheduled: ${count}`;
 		},
 		handleTui: handleScheduleTui,
+	},
+	{
+		name: "automation",
+		icon: "host",
+		description: "Show or toggle the local endpoint `omp automation` uses to control this session",
+		subcommands: subcommands({
+			status: "Show whether the endpoint is on and this session's id",
+			on: "Publish the endpoint for this session",
+			off: "Withdraw the endpoint",
+		}),
+		subcommandOptional: true,
+		allowArgs: true,
+		getTuiAutocompleteDescription: runtime =>
+			runtime.ctx.automationEndpointState().enabled ? "Automation: on" : undefined,
+		handleTui: handleAutomationTui,
 	},
 	{
 		name: "todo",

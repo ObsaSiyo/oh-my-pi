@@ -2615,9 +2615,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		});
 
 		this.#eventBusUnsubscribers.push(this.#runScheduledPrompts());
-		if (cfgAutomationLocalEndpoint.get(this.session.settings)) {
-			this.#eventBusUnsubscribers.push(this.#runAutomationEndpoint());
-		}
+		if (cfgAutomationLocalEndpoint.get(this.session.settings)) this.setAutomationEndpointEnabled(true);
+		this.#eventBusUnsubscribers.push(() => this.setAutomationEndpointEnabled(false));
 
 		this.#eventBusUnsubscribers.push(
 			this.session.subscribe(event => {
@@ -8080,11 +8079,16 @@ export class InteractiveMode implements InteractiveModeContext {
 		};
 	}
 
+	/** Withdraws the published automation endpoint; set while `/automation` or the setting has it on. */
+	#automationEndpointStop: (() => void) | undefined;
+	/** Socket/pipe path once the endpoint is published. */
+	#automationEndpointPath: string | undefined;
+
 	/**
 	 * Publish the owner-only local automation endpoint (`automation.localEndpoint`). Loop
 	 * starts and schedules it requests are confirmed at this terminal before they take effect.
 	 */
-	#runAutomationEndpoint(): () => void {
+	#runAutomationEndpoint(announce: boolean): () => void {
 		let publication: AutomationEndpointPublication | undefined;
 		let disposed = false;
 		const status = (): AutomationStatus => ({
@@ -8254,16 +8258,42 @@ export class InteractiveMode implements InteractiveModeContext {
 		};
 		void publishAutomationEndpoint(controller).then(
 			published => {
-				if (disposed) void published.close();
-				else publication = published;
+				if (disposed) {
+					void published.close();
+					return;
+				}
+				publication = published;
+				this.#automationEndpointPath = published.endpoint;
+				if (announce) this.showStatus("Automation endpoint on: `omp automation status` from another terminal.");
 			},
-			(error: unknown) => this.showWarning(`Automation endpoint unavailable: ${errorMessage(error)}`),
+			(error: unknown) => {
+				if (this.#automationEndpointStop === stop) this.#automationEndpointStop = undefined;
+				this.showWarning(`Automation endpoint unavailable: ${errorMessage(error)}`);
+			},
 		);
-		return () => {
+		const stop = (): void => {
 			disposed = true;
+			this.#automationEndpointPath = undefined;
 			void publication?.close();
 			publication = undefined;
 		};
+		return stop;
+	}
+
+	/** Whether this session publishes the automation endpoint, and where (once published). */
+	automationEndpointState(): { enabled: boolean; endpoint: string | undefined } {
+		return { enabled: this.#automationEndpointStop !== undefined, endpoint: this.#automationEndpointPath };
+	}
+
+	/** Publish or withdraw the automation endpoint for this process; `/automation on|off` and startup. */
+	setAutomationEndpointEnabled(enabled: boolean, announce = false): void {
+		if (enabled === (this.#automationEndpointStop !== undefined)) return;
+		if (enabled) {
+			this.#automationEndpointStop = this.#runAutomationEndpoint(announce);
+			return;
+		}
+		this.#automationEndpointStop?.();
+		this.#automationEndpointStop = undefined;
 	}
 
 	showHookSelector(

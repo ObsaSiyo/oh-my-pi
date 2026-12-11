@@ -4,7 +4,7 @@
 
 ## Enable it
 
-The endpoint is off by default. Turn on `automation.localEndpoint` in your settings, then restart the interactive session you want to control. A session publishes its endpoint only when it starts with the setting on.
+The endpoint is off by default. Inside a session, `/automation on` publishes it for that session, `/automation off` withdraws it, and `/automation` shows whether it is on and the session id. To have every new session publish it, run `omp config set automation.localEndpoint true`.
 
 ## Discovery and access
 

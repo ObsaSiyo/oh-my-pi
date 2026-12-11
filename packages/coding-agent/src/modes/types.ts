@@ -1210,6 +1210,8 @@ export interface InteractiveModeContext {
 	setLoopPrompt(prompt: string): void;
 	armLoopAutoSubmit(): void;
 	disableLoopMode(message?: string): void;
+	automationEndpointState(): { enabled: boolean; endpoint: string | undefined };
+	setAutomationEndpointEnabled(enabled: boolean, announce?: boolean): void;
 	cancelGoalContinuation(): void;
 	disableGoalMode(message?: string): void;
 	pauseLoop(): void;

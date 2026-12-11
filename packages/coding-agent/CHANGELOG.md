@@ -4,7 +4,7 @@
 
 ### Added
 
-- `omp automation` reads and controls `/loop` and `/schedule` in a running interactive session through an owner-only local endpoint, enabled by `automation.localEndpoint`; loop and schedule starts ask for confirmation at the host terminal
+- `omp automation` queues prompts and controls `/goal`, `/loop` and `/schedule` in a running interactive session through an owner-only local endpoint, turned on per session with `/automation on` or for every session with `automation.localEndpoint`; anything that starts model turns asks for confirmation at the host terminal. RPC gains `schedule_list`/`schedule_add`/`schedule_cancel` and `loop_start`/`loop_stop`/`loop_status`
 
 ## [19.4.11] - 2026-12-10
 
