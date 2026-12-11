@@ -392,3 +392,12 @@ export class WorkflowGate implements CostGateApi {
 		return historicalGap(entries, sessionId, assistantTimestamps);
 	}
 }
+
+/** Where an admitted {@link ReserveResult} must be settled; `undefined` when nothing was recorded. */
+export function admissionTarget(result: ReserveResult): { ref: LedgerRef; operationId: string } | undefined {
+	if (!result.admitted) return undefined;
+	if (result.linked) return { ref: result.workflowId, operationId: result.operationId };
+	if (result.costLedger)
+		return { ref: { costSession: result.costLedger.sessionId }, operationId: result.costLedger.operationId };
+	return undefined;
+}

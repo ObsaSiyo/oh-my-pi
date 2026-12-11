@@ -99,7 +99,12 @@ describe("WorkflowGate", () => {
 		await writeEnvelope(envelope(10), dir);
 		const g = gate();
 		expect((await g.reserve("op", { usd: 1 })).admitted).toBe(true);
-		await g.settle(WORKFLOW, "op", { usd: 3, tokens: 10 }, priceIdentity(model({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0 })));
+		await g.settle(
+			WORKFLOW,
+			"op",
+			{ usd: 3, tokens: 10 },
+			priceIdentity(model({ input: 1, output: 1, cacheRead: 0, cacheWrite: 0 })),
+		);
 		const settled = (await new BudgetLedger(WORKFLOW, dir).entries()).filter(e => e.kind === "settle");
 		expect(settled).toEqual([expect.objectContaining({ amount: 3, provenance: "catalog-estimate", overrun: 2 })]);
 	});
