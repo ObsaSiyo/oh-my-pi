@@ -4,6 +4,8 @@
 
 ### Added
 
+- Extensions get `ctx.closeHost`: an owner-configured allowlist of host-run checks plus an owner authorization prompt (also decidable through automation approvals), so `ledger_db close` can be trusted
+
 - RPC `get_context_status` reports the projected next-turn context fit with its uncertainty, the maintenance method the configured order would choose (with disclosure and loss notes) and the last compaction, without running anything
 
 - RPC `get_token_usage` reports provider-measured tokens (reasoning and cache included, unreported fields unknown) and, for a `nextRequestTokens` estimate, an allowed/blocked decision under the token envelope

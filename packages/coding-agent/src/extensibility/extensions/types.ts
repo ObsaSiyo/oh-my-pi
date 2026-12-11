@@ -8,6 +8,7 @@
  * - Interact with the user via UI primitives
  */
 
+import type { ExtensionCloseHost } from "./close-host";
 import type {
 	AssistantTextRenderer,
 	AssistantThinkingRenderer,
@@ -1007,6 +1008,8 @@ export interface ExtensionLiveSession {
 export interface ExtensionContext {
 	/** UI methods for user interaction */
 	ui: ExtensionUIContext;
+	/** Host-trusted project closure: owner-configured check allowlist and authorization prompt. */
+	closeHost: ExtensionCloseHost;
 	/** Current run mode. Use `"tui"` to guard terminal-only UI such as custom components. */
 	mode: ExtensionMode;
 	/** Get current context usage for the active model. */

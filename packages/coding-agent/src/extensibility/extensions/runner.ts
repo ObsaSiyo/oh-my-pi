@@ -1,6 +1,7 @@
 /**
  * Extension runner - executes extensions and manages their lifecycle.
  */
+import { createCloseHost } from "./close-host";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	type AgentMessage,
@@ -2225,8 +2226,10 @@ export class ExtensionRunner {
 			settings: this.settings,
 			sessionManager: this.sessionManager,
 		};
+		const closeUi = delegation?.extensionPath ? this.#uiForPath(delegation.extensionPath) : this.#uiContext;
 		return {
-			ui: delegation?.extensionPath ? this.#uiForPath(delegation.extensionPath) : this.#uiContext,
+			ui: closeUi,
+			closeHost: createCloseHost({ confirm: (title, message) => closeUi.confirm(title, message) }),
 			mode: this.#mode,
 			getContextUsage: () => this.#getContextUsageFn(),
 			getContextBreakdown: () => this.#getContextBreakdownFn(),

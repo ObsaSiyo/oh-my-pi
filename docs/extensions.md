@@ -1780,3 +1780,7 @@ Use the right surface:
 - **Custom-tools** (`src/extensibility/custom-tools/*`): tool-focused modules; when loaded alongside extensions they are adapted and still pass through extension interception wrappers.
 
 If you need one package that owns policy, tools, command UX, and rendering together, use extensions.
+
+## Host-trusted project closure (`ctx.closeHost`)
+
+`ctx.closeHost` lets an extension close a project without trusting the model's claims. `checks()` lists the ids in the owner's allowlist file (`<agent dir>/ledger-close-checks.json`, an array of `{ "id", "argv": [...], "cwd": "/absolute/dir", "timeoutMs"? }`; a missing or malformed file allows nothing). `run(id)` runs only an allowlisted check, as the host, and reports pass or fail. `authorize({ operationId, revision, project })` asks the owner through an ordinary `confirm` dialog, so it appears at the host terminal and, with an automation endpoint, is recorded as an approval that `omp automation` can decide; it returns `false` on denial, timeout, no UI (print mode) or an empty allowlist. The bundled `ledger_db close` asks only after its record checks pass.

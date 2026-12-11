@@ -13,6 +13,7 @@
  * Modes use this class and add their own I/O layer on top.
  */
 
+import { createCloseHost } from "../extensibility/extensions/close-host";
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -11737,6 +11738,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const getSkills = () => this.skills.map(readonlySkillCopy);
 		return {
 			ui: noOpUIContext,
+			closeHost: createCloseHost({ confirm: async () => false }),
 			mode: "print",
 			hasUI: false,
 			cwd: this.sessionManager.getCwd(),
