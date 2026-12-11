@@ -122,6 +122,8 @@ export interface BotEvent {
 	botId: BotId;
 	type: BotEventType;
 	data: Record<string, unknown>;
+	/** Correlation ids of a session event (e.g. `toolCallId`, `subagentId`). */
+	ids?: Record<string, unknown>;
 }
 
 /** `omp automation` bot-action plug-in entry; each slice exports `actions: Record<string, BotAction>`. */

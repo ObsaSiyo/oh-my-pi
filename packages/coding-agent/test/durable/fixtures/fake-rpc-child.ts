@@ -30,6 +30,9 @@ interface FakeUsage {
 	cacheRead: number;
 	cacheWrite: number;
 	cost: number;
+	/** Subagent tree spend (`subagentTree`), none counted in the task results. */
+	treeCost?: number;
+	treeTokens?: number;
 }
 const zero: FakeUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 const statsSpec = JSON.parse(process.env.FAKE_RPC_STATS ?? "{}") as { base?: FakeUsage; step?: FakeUsage };
@@ -37,7 +40,7 @@ let runs = 0;
 function sessionStats() {
 	const base = statsSpec.base ?? zero;
 	const step = statsSpec.step ?? zero;
-	const at = (k: keyof FakeUsage) => base[k] + step[k] * runs;
+	const at = (k: keyof FakeUsage) => (base[k] ?? 0) + (step[k] ?? 0) * runs;
 	const tokens = {
 		input: at("input"),
 		output: at("output"),
@@ -47,6 +50,7 @@ function sessionStats() {
 	return {
 		tokens: { ...tokens, reasoning: 0, total: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite },
 		cost: at("cost"),
+		subagentTree: { cost: at("treeCost"), tokens: at("treeTokens") },
 	};
 }
 

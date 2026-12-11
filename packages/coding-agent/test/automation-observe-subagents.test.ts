@@ -135,6 +135,29 @@ describe("subagents observation", () => {
 		expect(subagents[0]!.links).toEqual({ agent: "agent://Anna", history: "history://Anna" });
 	});
 
+	test("counts and prices a running subagent from its live session when no observer tracks it", async () => {
+		const usage = { cost: 0.99, subagentCost: 0.2, input: 4000, output: 500, cacheWrite: 0, subagentTokens: 1500 };
+		AgentRegistry.global().register({
+			id: "Worker",
+			displayName: "Worker",
+			kind: "sub",
+			parentId: "Main",
+			session: { getSessionStats: () => ({}), sessionManager: { getUsageStatistics: () => usage } } as never,
+			sessionFile: path.join(dir, "Worker.jsonl"),
+			status: "running",
+			history: { rootSessionId: ROOT_ID },
+		});
+		const module = createSubagentsObservation(ctx);
+		expect(module.status?.()).toEqual({ subagentsRunning: 1 });
+		const result = await module.ops.subagents!.handler({});
+		if (!result.ok) throw new Error(result.message);
+		const [row] = (result.value as { subagents: Array<{ status: string; tokens?: number; cost?: number }> })
+			.subagents;
+		// Own spend only: the task results it holds are its children's rows.
+		expect(row).toMatchObject({ status: "running", tokens: 3000 });
+		expect(row!.cost).toBeCloseTo(0.79, 6);
+	});
+
 	test("pages a finished subagent's transcript and refuses one it does not own", async () => {
 		const file = register("Anna", "Main");
 		register("Other", "Main", "another-session");

@@ -17704,8 +17704,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	getSessionStats(): SessionStats {
 		const stats = this.#stats.getSessionStats();
-		const aiu = this.getSessionAiu();
-		return aiu ? { ...stats, aiu } : stats;
+		const tree = this.getSubagentTreeSpend();
+		const aiu = sessionTreeAiu(this.sessionManager.getUsageStatistics(), tree);
+		return {
+			...stats,
+			subagentTree: { cost: tree.cost, tokens: tree.tokens ?? 0 },
+			...(aiu ? { aiu } : {}),
+		};
 	}
 
 	/** {@link getSessionStats} without `aiu`, the one part that reads the registry (see {@link getSessionAiu}). */

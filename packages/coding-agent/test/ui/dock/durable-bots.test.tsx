@@ -5,7 +5,7 @@ import { createRoot, type JSXNode, resolveChildren, type UiNode } from "@oh-my-p
 import { type Block, paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
-import type { BotPanelRow } from "../../../src/durable/panel";
+import type { BotDetail, BotPanelRow } from "../../../src/durable/panel";
 import { durableBotDetailText } from "../../../src/modes/view-model/overlays/durable-bot-detail";
 import {
 	DURABLE_BOTS_QUIET_MS,
@@ -152,6 +152,71 @@ describe("DurableBotsFeed", () => {
 	});
 });
 
+describe("durableBotDetailText runs and events", () => {
+	const detail = (patch: Partial<BotDetail>): BotDetail => ({
+		row: running,
+		events: [],
+		todos: [],
+		subagents: [],
+		runs: [],
+		approvals: [],
+		...patch,
+	});
+
+	test("lists the run in flight first with its live usage, and folded retries with their count", () => {
+		const text = stripEscapes(
+			durableBotDetailText(
+				loadThemeSync("dark"),
+				detail({
+					runs: [
+						{ startedAt: NOW - 125_000, endedAt: NOW, status: "running", live: true, usage: running.runUsage },
+						{ endedAt: NOW - 3_600_000, status: "retry", count: 3, error: "busy: host busy" },
+					],
+				}),
+				NOW,
+			),
+		);
+		const runs = text.slice(text.indexOf("Runs"));
+		expect(runs.split("\n").slice(1, 3)).toEqual([
+			"running · 2m5s · 12K tok $0.042",
+			"retry ×3 1h ago busy: host busy",
+		]);
+	});
+
+	test("gives each recent event one line of detail", () => {
+		const ev = (type: string, ts: number, data: Record<string, unknown>, ids?: Record<string, unknown>) =>
+			({ ts: NOW - ts, botId: "bot-a", type, data, ...(ids ? { ids } : {}) }) as never;
+		const text = stripEscapes(
+			durableBotDetailText(
+				loadThemeSync("dark"),
+				detail({
+					events: [
+						ev(
+							"tool_start",
+							5000,
+							{ name: "bash", args: { text: '{"command":"git status"}' } },
+							{ toolCallId: "c1" },
+						),
+						ev("tool_end", 4000, { name: "bash", status: "failed" }, { toolCallId: "c1" }),
+						ev("message", 3000, { role: "assistant", text: { text: "All tests pass now" } }),
+						ev("subagent_start", 2000, { id: "Scan", status: "running" }, { subagentId: "Scan" }),
+						ev("run_end", 1000, { status: "completed" }),
+					],
+				}),
+				NOW,
+			),
+		);
+		const events = text.slice(text.indexOf("Recent events")).split("\n").slice(1);
+		expect(events.map(line => line.slice(13))).toEqual([
+			"run_end completed",
+			"subagent_start Scan",
+			"message All tests pass now",
+			'tool_end ✘ bash {"command":"git status"}',
+			'tool_start bash {"command":"git status"}',
+		]);
+	});
+});
+
 describe("durableBotDetailText", () => {
 	test("lists todos, subagents, runs with cost, last result, approvals and events", () => {
 		const text = stripEscapes(
@@ -178,7 +243,7 @@ describe("durableBotDetailText", () => {
 		);
 		expect(text).toContain("Sort mail");
 		expect(text).toContain("Scan running · 2K tok · $0.010");
-		expect(text).toContain("completed 1h ago · 1m · 12K tok · $0.042");
+		expect(text).toContain("completed 1h ago · 1m · 12K tok $0.042");
 		expect(text).toContain("Done:\nall clear");
 		expect(text).toContain("wake");
 		expect(text).not.toContain("Pending approvals");

@@ -679,6 +679,16 @@ export interface SessionStats {
 		committedCost: number;
 		acuCost: number;
 	};
+	/**
+	 * Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write);
+	 * absent when none.
+	 */
+	taskResults?: { cost: number; tokens: number };
+	/**
+	 * The subagent tree's spend by the status line's row policy (running, parked and finished, in-process and
+	 * worker); it overlaps `taskResults`, so a session-tree total adds only what exceeds them.
+	 */
+	subagentTree?: { cost: number; tokens: number };
 	/** Calls whose provider reported no token counts (`Usage.tokensMissing`): `tokens` and `cost` undercount them. */
 	tokensMissingCalls?: number;
 	/** Server-reported AI credits of the session and its subagent tree; absent until a call reported or missed one. */

@@ -3530,6 +3530,28 @@ func (v *ScheduledPromptInfo) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+// Dollars and tokens (input + output + cache write).
+type SpendTotals struct {
+	Cost   float64 `json:"cost"`
+	Tokens float64 `json:"tokens"`
+}
+
+func (v *SpendTotals) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SpendTotals", v.decodeFrom)
+}
+
+func (v *SpendTotals) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SpendTotals
+	d := fieldDecoder{raw: raw, owner: "SpendTotals"}
+	d.required("cost", &out.Cost)
+	d.required("tokens", &out.Tokens)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SessionStats struct {
 	SessionID         string          `json:"sessionId"`
 	UserMessages      int64           `json:"userMessages"`
@@ -3545,7 +3567,11 @@ type SessionStats struct {
 	// Calls whose provider reported no token counts: `tokens` and `cost` undercount them.
 	TokensMissingCalls *int64 `json:"tokensMissingCalls,omitempty"`
 	// Server-reported AI credits of the session and its subagent tree.
-	Aiu          *SessionAiu        `json:"aiu,omitempty"`
+	Aiu *SessionAiu `json:"aiu,omitempty"`
+	// Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write).
+	TaskResults *SpendTotals `json:"taskResults,omitempty"`
+	// The subagent tree's spend (running, parked, finished); overlaps `taskResults`.
+	SubagentTree *SpendTotals       `json:"subagentTree,omitempty"`
 	RoutedModels map[string]float64 `json:"routedModels,omitempty"`
 	// Failed edits by the engine's `errorKind`.
 	EditRejections map[string]float64 `json:"editRejections,omitempty"`
@@ -3572,6 +3598,8 @@ func (v *SessionStats) decodeFrom(raw map[string]json.RawMessage) error {
 	d.optional("credits", &out.Credits)
 	d.optional("tokensMissingCalls", &out.TokensMissingCalls)
 	d.optional("aiu", &out.Aiu)
+	d.optional("taskResults", &out.TaskResults)
+	d.optional("subagentTree", &out.SubagentTree)
 	d.optional("routedModels", &out.RoutedModels)
 	d.optional("editRejections", &out.EditRejections)
 	d.optional("contextUsage", &out.ContextUsage)

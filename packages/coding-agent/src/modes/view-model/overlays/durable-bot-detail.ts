@@ -6,7 +6,9 @@
  */
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
+import { isRecord } from "@oh-my-pi/pi-utils";
 import type { BotDetail, BotPanelRow } from "../../../durable/panel";
+import type { BotEvent } from "../../../durable/types";
 import { durableBotLine, durableBotRowText } from "../../../ui/dock/durable-bots";
 import { durableBotStateLook } from "../../../ui/styles/dock/durable-bots";
 import { formatCost } from "./agent-hub-renderer";
@@ -14,6 +16,50 @@ import { formatCost } from "./agent-hub-renderer";
 /** Runs and events the report lists. */
 const DETAIL_RUNS = 10;
 const DETAIL_EVENTS = 15;
+
+/** Characters of a tool's args, or of a message, an event line shows. */
+const EVENT_DETAIL_CHARS = 60;
+
+/** A journal text field: a bounded `{ text }` or a plain string. */
+function fieldText(value: unknown): string | undefined {
+	const text = isRecord(value) ? value.text : value;
+	return typeof text === "string" && text.trim() ? text : undefined;
+}
+
+function clip(text: string): string {
+	const line = durableBotLine(text);
+	return line.length > EVENT_DETAIL_CHARS ? `${line.slice(0, EVENT_DETAIL_CHARS - 1)}…` : line;
+}
+
+/**
+ * One line of detail for a journal event: a tool's name and the start of its args (`tool_end` takes the
+ * args of its `tool_start`, by tool call id; ✘ when it failed), a message's first words, a subagent
+ * event's id, a run end's status. `toolArgs` maps tool call ids to their args.
+ */
+export function durableBotEventDetail(event: BotEvent, toolArgs: ReadonlyMap<string, string>): string {
+	const data = event.data;
+	const callId = typeof event.ids?.toolCallId === "string" ? event.ids.toolCallId : undefined;
+	switch (event.type as string) {
+		case "tool_start":
+		case "tool_end": {
+			const name = typeof data.name === "string" ? durableBotLine(data.name) : "tool";
+			const args = fieldText(data.args) ?? (callId ? toolArgs.get(callId) : undefined);
+			const failed = event.type === ("tool_end" as string) && data.status === "failed" ? "✘ " : "";
+			return `${failed}${name}${args ? ` ${clip(args)}` : ""}`;
+		}
+		case "message": {
+			const text = fieldText(data.text);
+			return text ? clip(text) : "";
+		}
+		case "run_end":
+			return `${String(data.status ?? "completed")}${typeof data.error === "string" ? `: ${clip(data.error)}` : ""}`;
+		default: {
+			const subagent =
+				event.ids?.subagentId ?? data.subagentId ?? (event.type.startsWith("subagent") ? data.id : undefined);
+			return typeof subagent === "string" ? durableBotLine(subagent) : "";
+		}
+	}
+}
 
 /** `5m ago` at `now`. */
 function ago(ts: number, now: number): string {
@@ -76,15 +122,24 @@ export function durableBotDetailText(theme: Theme, detail: BotDetail, now: numbe
 	}
 	if (detail.runs.length > 0) {
 		lines.push(heading("Runs"));
-		for (const run of detail.runs.slice(-DETAIL_RUNS).reverse()) {
+		for (const run of detail.runs.slice(0, DETAIL_RUNS)) {
+			const usage = run.usage ? [`${formatNumber(run.usage.total)} tok ${formatCost(run.usage.cost)}`] : [];
+			if (run.live) {
+				const elapsed = run.startedAt !== undefined ? [formatDuration(Math.max(0, now - run.startedAt))] : [];
+				lines.push(
+					`${theme.fg("accent", "running")}${dim([...elapsed, ...usage].map(p => `${sep}${p}`).join(""))}`,
+				);
+				continue;
+			}
 			const color = run.status === "ok" || run.status === "completed" ? "success" : run.error ? "error" : "muted";
 			const parts = [
 				ago(run.endedAt, now),
 				...(run.startedAt !== undefined ? [formatDuration(Math.max(0, run.endedAt - run.startedAt))] : []),
-				...(run.usage ? [`${formatNumber(run.usage.total)} tok`, formatCost(run.usage.cost)] : []),
+				...usage,
 			];
+			const count = run.count && run.count > 1 ? ` ×${run.count}` : "";
 			const error = run.error ? ` ${theme.fg("error", durableBotLine(run.error))}` : "";
-			lines.push(`${theme.fg(color, durableBotLine(run.status))} ${dim(parts.join(sep))}${error}`);
+			lines.push(`${theme.fg(color, durableBotLine(run.status))}${count} ${dim(parts.join(sep))}${error}`);
 		}
 	}
 	if (detail.lastResult?.trim())
@@ -98,8 +153,18 @@ export function durableBotDetailText(theme: Theme, detail: BotDetail, now: numbe
 	}
 	if (detail.events.length > 0) {
 		lines.push(heading("Recent events"));
-		for (const event of detail.events.slice(-DETAIL_EVENTS).reverse())
-			lines.push(`${dim(ago(event.ts, now).padEnd(12))} ${durableBotLine(event.type)}`);
+		const toolArgs = new Map<string, string>();
+		for (const event of detail.events) {
+			const callId = event.ids?.toolCallId;
+			const args = fieldText(event.data.args);
+			if ((event.type as string) === "tool_start" && typeof callId === "string" && args) toolArgs.set(callId, args);
+		}
+		for (const event of detail.events.slice(-DETAIL_EVENTS).reverse()) {
+			const more = durableBotEventDetail(event, toolArgs);
+			lines.push(
+				`${dim(ago(event.ts, now).padEnd(12))} ${durableBotLine(event.type)}${more ? ` ${dim(more)}` : ""}`,
+			);
+		}
 	}
 	return lines.join("\n");
 }

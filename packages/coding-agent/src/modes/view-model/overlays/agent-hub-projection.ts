@@ -6,6 +6,8 @@ export type AgentMetrics = AgentMetricsSummary;
 
 export interface AgentCostSnapshot {
 	cost: number | undefined;
+	/** Own-session tokens (input + output + cache write), task-result children excluded. */
+	tokens?: number;
 	/** Own-session AI credits beside `cost`; absent when the source carries none. */
 	aiu?: AiuTotals;
 }
@@ -129,8 +131,13 @@ function readSessionDirectSpend(session: NonNullable<AgentRecordLike["session"]>
 			Number.isFinite(usage.subagentCost) &&
 			usage.cost >= usage.subagentCost
 		) {
+			const tokens =
+				usage.input === undefined
+					? undefined
+					: Math.max(0, usage.input + (usage.output ?? 0) + (usage.cacheWrite ?? 0) - (usage.subagentTokens ?? 0));
 			return {
 				cost: usage.cost - usage.subagentCost,
+				...(tokens === undefined ? {} : { tokens }),
 				...(usage.aiuNano === undefined
 					? {}
 					: { aiu: { nano: usage.aiuNano, unknownCalls: usage.aiuUnknownCalls ?? 0 } }),
@@ -257,6 +264,8 @@ export function hubRowMetrics<TRecord extends AgentRecordLike>(
 /** A subagent tree's spend: dollars and server-reported AI credits. */
 export interface AgentTreeSpend {
 	cost: number;
+	/** Tokens (input + output + cache write) of the tree, by the same row policy as cost. */
+	tokens?: number;
 	aiu: AiuTotals;
 }
 
@@ -266,7 +275,7 @@ export function aggregateCost<TRecord extends AgentRecordLike>(args: {
 	observedById: ReadonlyMap<string, ObservableSession>;
 	sessionCosts: WeakMap<object, AgentCostSnapshot>;
 }): AgentTreeSpend {
-	const total: AgentTreeSpend = { cost: 0, aiu: { nano: 0, unknownCalls: 0 } };
+	const total: AgentTreeSpend = { cost: 0, tokens: 0, aiu: { nano: 0, unknownCalls: 0 } };
 	const countedSessions = new Set<NonNullable<AgentRecordLike["session"]>>();
 	for (const ref of args.rows) {
 		const observed = args.observedById.get(ref.id);
@@ -279,7 +288,8 @@ export function aggregateCost<TRecord extends AgentRecordLike>(args: {
 				args.sessionCosts.set(session, cached);
 			} else if (!cached || !fallbackReadCurrent(cached, session)) {
 				const stamp = fallbackReadStamp(session);
-				cached = { cost: readSessionMetrics(session, undefined)?.cost, aiu: readMessagesAiu(session) };
+				const metrics = readSessionMetrics(session, undefined);
+				cached = { cost: metrics?.cost, tokens: metrics?.tokens, aiu: readMessagesAiu(session) };
 				if (stamp) fallbackReadStamps.set(cached, stamp);
 				args.sessionCosts.set(session, cached);
 			}
@@ -287,12 +297,16 @@ export function aggregateCost<TRecord extends AgentRecordLike>(args: {
 		}
 		const live = cached?.cost !== undefined ? cached : undefined;
 		const retained = args.sessionCosts.get(ref);
-		const cost = projectRowMetrics(ref, observed, live, retained, session !== undefined)?.cost;
+		const metrics = projectRowMetrics(ref, observed, live, retained, session !== undefined);
+		const cost = metrics?.cost;
+		// Tokens follow cost's precedence: the live session, then progress/history metrics, then the retained read.
+		const tokens = live?.tokens ?? (metrics && "tokens" in metrics ? metrics.tokens : undefined) ?? retained?.tokens;
 		// Same precedence as cost: the live session, then the park-time snapshot, then the retained read.
 		const aiu = live?.aiu ?? ref.history?.directAiu ?? retained?.aiu;
 		if ((cost === undefined && aiu === undefined) || (session && countedSessions.has(session))) continue;
 		if (session) countedSessions.add(session);
 		total.cost += finiteMetric(cost);
+		total.tokens = (total.tokens ?? 0) + finiteMetric(tokens);
 		if (aiu) {
 			total.aiu.nano += finiteMetric(aiu.nano);
 			total.aiu.unknownCalls += finiteMetric(aiu.unknownCalls);

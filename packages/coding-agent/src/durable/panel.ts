@@ -248,12 +248,26 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 				...(typeof s.tokens === "number" ? { tokens: s.tokens } : {}),
 				...(typeof s.cost === "number" ? { cost: s.cost } : {}),
 			});
+	const row = buildRow(status, events, live.observation, approvals.length, bot?.pausedReason);
 	return {
-		row: buildRow(status, events, live.observation, approvals.length, bot?.pausedReason),
+		row,
 		events: events.slice(-50),
 		todos,
 		subagents,
-		runs: runHistory(events),
+		runs: [
+			...(row.runStartedAt !== undefined
+				? [
+						{
+							startedAt: row.runStartedAt,
+							endedAt: deps.now(),
+							status: "running",
+							live: true,
+							...(row.runUsage ? { usage: row.runUsage } : {}),
+						},
+					]
+				: []),
+			...runHistory(events),
+		],
 		lastResult: lastResultText(events),
 		approvals,
 	};

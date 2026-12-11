@@ -984,6 +984,13 @@ class ScheduledPromptInfo:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class SpendTotals:
+    """Dollars and tokens (input + output + cache write)."""
+    cost: float
+    tokens: float
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class SessionStats:
     session_id: str
     user_messages: int
@@ -1000,6 +1007,10 @@ class SessionStats:
     """Calls whose provider reported no token counts: `tokens` and `cost` undercount them."""
     aiu: SessionAiu | None = None
     """Server-reported AI credits of the session and its subagent tree."""
+    task_results: SpendTotals | None = None
+    """Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write)."""
+    subagent_tree: SpendTotals | None = None
+    """The subagent tree's spend (running, parked, finished); overlaps `taskResults`."""
     routed_models: dict[str, float] | None = None
     edit_rejections: dict[str, float] | None = None
     """Failed edits by the engine's `errorKind`."""
@@ -2623,6 +2634,14 @@ def parse_scheduled_prompt_info(value: object, path: str = "ScheduledPromptInfo"
     )
 
 
+def parse_spend_totals(value: object, path: str = "SpendTotals") -> SpendTotals:
+    payload = expect_object(value, path)
+    return SpendTotals(
+        cost=required(payload, "cost", decode_float, path),
+        tokens=required(payload, "tokens", decode_float, path),
+    )
+
+
 def parse_session_stats(value: object, path: str = "SessionStats") -> SessionStats:
     payload = expect_object(value, path)
     return SessionStats(
@@ -2639,6 +2658,8 @@ def parse_session_stats(value: object, path: str = "SessionStats") -> SessionSta
         credits=optional(payload, "credits", parse_session_credits, path),
         tokens_missing_calls=optional(payload, "tokensMissingCalls", decode_int, path),
         aiu=optional(payload, "aiu", parse_session_aiu, path),
+        task_results=optional(payload, "taskResults", parse_spend_totals, path),
+        subagent_tree=optional(payload, "subagentTree", parse_spend_totals, path),
         routed_models=optional(payload, "routedModels", record(decode_float), path),
         edit_rejections=optional(payload, "editRejections", record(decode_float), path),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
@@ -4812,6 +4833,7 @@ __all__ = [
     "SlashCommandSource",
     "SlashSubcommand",
     "SlowModeScope",
+    "SpendTotals",
     "StopReason",
     "StreamingBehavior",
     "SubagentEvent",
@@ -5012,6 +5034,7 @@ __all__ = [
     "parse_shell_fork_outcome",
     "parse_slash_command_input",
     "parse_slash_subcommand",
+    "parse_spend_totals",
     "parse_subagent_event",
     "parse_subagent_event_payload",
     "parse_subagent_lifecycle_event",

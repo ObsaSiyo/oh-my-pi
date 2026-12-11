@@ -459,6 +459,7 @@ function emptyUsageStatistics(): UsageStatistics {
 		premiumRequests: 0,
 		cost: 0,
 		subagentCost: 0,
+		subagentTokens: 0,
 		aiuNano: 0,
 		aiuUnknownCalls: 0,
 	};
@@ -755,6 +756,7 @@ export class SessionEntryIndex {
 		// status line can split the session's own cost from its subagents'.
 		if (usage && entry.type === "message" && entry.message.role === "toolResult") {
 			this.#usage.subagentCost += usage.cost.total;
+			this.#usage.subagentTokens = (this.#usage.subagentTokens ?? 0) + usage.input + usage.output + usage.cacheWrite;
 		}
 		// Credits count only where calls are recorded; a reset fork's copies had theirs cleared.
 		const call: AiuCall | undefined =

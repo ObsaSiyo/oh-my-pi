@@ -798,6 +798,12 @@ export interface ScheduledPromptInfo {
 	dueAt: number;
 }
 
+/** Dollars and tokens (input + output + cache write). */
+export interface SpendTotals {
+	cost: number;
+	tokens: number;
+}
+
 export interface SessionStats {
 	sessionId: string;
 	userMessages: number;
@@ -814,6 +820,10 @@ export interface SessionStats {
 	tokensMissingCalls?: number;
 	/** Server-reported AI credits of the session and its subagent tree. */
 	aiu?: SessionAiu;
+	/** Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write). */
+	taskResults?: SpendTotals;
+	/** The subagent tree's spend (running, parked, finished); overlaps `taskResults`. */
+	subagentTree?: SpendTotals;
 	routedModels?: Record<string, number>;
 	/** Failed edits by the engine's `errorKind`. */
 	editRejections?: Record<string, number>;

@@ -198,6 +198,8 @@ export class SessionStatsTracker {
 		let committedAcuCost = 0;
 		let hasCredits = false;
 		let tokensMissingCalls = 0;
+		let taskCost = 0;
+		let taskTokens = 0;
 		const routedModels: Record<string, number> = {};
 		const editRejections: Record<string, number> = {};
 		const addUsage = (usage: Usage): void => {
@@ -225,7 +227,11 @@ export class SessionStatsTracker {
 				toolResults++;
 				if (message.toolName === "task") {
 					const usage = taskToolUsage(message.details);
-					if (usage) addUsage(usage);
+					if (usage) {
+						addUsage(usage);
+						taskCost += usage.cost.total;
+						taskTokens += usage.input + usage.output + usage.cacheWrite;
+					}
 				} else if (message.toolName === "edit" && message.isError) {
 					const { details } = message;
 					if (details && typeof details === "object" && "errorKind" in details) {
@@ -267,6 +273,7 @@ export class SessionStatsTracker {
 			cost: totalCost,
 			premiumRequests: totalPremiumRequests,
 			...(tokensMissingCalls > 0 ? { tokensMissingCalls } : undefined),
+			...(taskCost > 0 || taskTokens > 0 ? { taskResults: { cost: taskCost, tokens: taskTokens } } : undefined),
 			...(hasCredits
 				? {
 						credits: {

@@ -310,6 +310,26 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
+	it("charges the subagent tree's spend beyond task results to the run", async () => {
+		const step = { input: 100, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0.1, treeCost: 0.9, treeTokens: 5000 };
+		const h = harness("ok", { env: { FAKE_RPC_STATS: JSON.stringify({ step }) } });
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-t1");
+		const sup = new Supervisor(h.deps);
+		const [run] = await sup.tick();
+		expect((await run.done).status).toBe("completed");
+		expect(h.events.find(e => e.type === "run_end")?.data.usage).toEqual({
+			input: 100,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			total: 5100,
+			cost: 1,
+		});
+		killAll(h);
+		await sup.stop("test");
+	});
+
 	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
 		const h = harness("ok");
 		h.deps.memory = async () => "## Memory\n- [note] prefers small PRs";

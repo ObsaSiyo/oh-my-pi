@@ -28,6 +28,10 @@ export interface RunHistoryEntry {
 	status: string;
 	error?: string;
 	usage?: RunUsage;
+	/** Consecutive endpoint `retry` entries folded into this one. */
+	count?: number;
+	/** The run in flight (`endedAt` is the read time). */
+	live?: boolean;
 }
 
 export const ZERO_USAGE: RunUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
@@ -36,17 +40,24 @@ function num(value: unknown): number {
 	return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
-/** Cumulative session usage from a `get_session_stats` reply (or `status.observation.stats`). */
+/**
+ * Cumulative usage of a session tree from a `get_session_stats` reply (or `status.observation.stats`):
+ * the session's own usage (which includes completed `task` results) plus whatever its subagent tree
+ * spent beyond those results, as the status line totals own + max(tree, task results). Subagent tokens
+ * beyond the task results add to `total` only; the input/output/cache split is the session's.
+ */
 export function usageFromStats(stats: unknown): RunUsage | undefined {
 	if (!isRecord(stats) || !isRecord(stats.tokens)) return undefined;
 	const t = stats.tokens;
+	const tree = isRecord(stats.subagentTree) ? stats.subagentTree : undefined;
+	const tasks = isRecord(stats.taskResults) ? stats.taskResults : undefined;
 	return {
 		input: num(t.input),
 		output: num(t.output),
 		cacheRead: num(t.cacheRead),
 		cacheWrite: num(t.cacheWrite),
-		total: num(t.total),
-		cost: num(stats.cost),
+		total: num(t.total) + Math.max(0, num(tree?.tokens) - num(tasks?.tokens)),
+		cost: num(stats.cost) + Math.max(0, num(tree?.cost) - num(tasks?.cost)),
 	};
 }
 
@@ -93,7 +104,10 @@ export function botUsageTotals(events: readonly BotEvent[]): BotUsageTotals {
 	return totals;
 }
 
-/** Runs newest first (at most `limit`), each `run_end` paired with its `run_start` by wake id. */
+/**
+ * Runs newest first (at most `limit`), each `run_end` paired with its `run_start` by wake id;
+ * consecutive `retry` ends fold into the newest with a `count`.
+ */
 export function runHistory(events: readonly BotEvent[], limit = 20): RunHistoryEntry[] {
 	const starts = new Map<string, number>();
 	const out: RunHistoryEntry[] = [];
@@ -101,6 +115,17 @@ export function runHistory(events: readonly BotEvent[], limit = 20): RunHistoryE
 		const wakeId = typeof event.data.wakeId === "string" ? event.data.wakeId : undefined;
 		if (event.type === "run_start" && wakeId) starts.set(wakeId, event.ts);
 		else if (event.type === "run_end" || event.type === "interrupted") {
+			const prev = out[out.length - 1];
+			if (event.data.status === "retry" && prev?.status === "retry") {
+				const count = (prev.count ?? 1) + 1;
+				out[out.length - 1] = {
+					...prev,
+					endedAt: event.ts,
+					count,
+					...(typeof event.data.error === "string" ? { error: event.data.error } : {}),
+				};
+				continue;
+			}
 			out.push({
 				...(wakeId ? { wakeId } : {}),
 				...(wakeId && starts.has(wakeId) ? { startedAt: starts.get(wakeId) } : {}),

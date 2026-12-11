@@ -3769,6 +3769,22 @@
 				"dueAt"
 			]
 		},
+		"SpendTotals": {
+			"type": "object",
+			"properties": {
+				"cost": {
+					"type": "number"
+				},
+				"tokens": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"cost",
+				"tokens"
+			],
+			"description": "Dollars and tokens (input + output + cache write)."
+		},
 		"SessionStats": {
 			"type": "object",
 			"properties": {
@@ -3812,6 +3828,14 @@
 				"aiu": {
 					"$ref": "#/$defs/SessionAiu",
 					"description": "Server-reported AI credits of the session and its subagent tree."
+				},
+				"taskResults": {
+					"$ref": "#/$defs/SpendTotals",
+					"description": "Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write)."
+				},
+				"subagentTree": {
+					"$ref": "#/$defs/SpendTotals",
+					"description": "The subagent tree's spend (running, parked, finished); overlaps `taskResults`."
 				},
 				"routedModels": {
 					"type": "object",

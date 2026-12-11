@@ -3563,6 +3563,13 @@ pub struct ScheduledPromptInfo {
 	pub due_at: f64,
 }
 
+/// Dollars and tokens (input + output + cache write).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpendTotals {
+	pub cost: f64,
+	pub tokens: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionStats {
 	#[serde(rename = "sessionId")]
@@ -3591,6 +3598,12 @@ pub struct SessionStats {
 	/// Server-reported AI credits of the session and its subagent tree.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub aiu: Option<SessionAiu>,
+	/// Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write).
+	#[serde(rename = "taskResults", default, skip_serializing_if = "Option::is_none")]
+	pub task_results: Option<SpendTotals>,
+	/// The subagent tree's spend (running, parked, finished); overlaps `taskResults`.
+	#[serde(rename = "subagentTree", default, skip_serializing_if = "Option::is_none")]
+	pub subagent_tree: Option<SpendTotals>,
 	#[serde(rename = "routedModels", default, skip_serializing_if = "Option::is_none")]
 	pub routed_models: Option<BTreeMap<String, f64>>,
 	/// Failed edits by the engine's `errorKind`.

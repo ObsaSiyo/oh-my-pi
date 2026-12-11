@@ -252,10 +252,15 @@ export async function appendBotEvent(
 
 /** The bot's journal events (any session) oldest → newest; `limit` keeps the last N. */
 export async function readBotEvents(botId: BotId, opts: { root?: string; limit?: number } = {}): Promise<BotEvent[]> {
-	return readObservationEvents({ dir: botJournalDir(opts.root), botId, limit: opts.limit }).map(event => ({
-		ts: event.at,
-		botId,
-		type: event.type as BotEventType,
-		data: (event.data ?? {}) as Record<string, unknown>,
-	}));
+	return readObservationEvents({ dir: botJournalDir(opts.root), botId, limit: opts.limit }).map(event => {
+		// `botId` is the event's own field; keep the other correlation ids (tool call, subagent).
+		const { botId: _botId, ...ids } = (event.ids ?? {}) as Record<string, unknown>;
+		return {
+			ts: event.at,
+			botId,
+			type: event.type as BotEventType,
+			data: (event.data ?? {}) as Record<string, unknown>,
+			...(Object.keys(ids).length > 0 ? { ids } : {}),
+		};
+	});
 }

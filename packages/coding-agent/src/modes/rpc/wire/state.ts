@@ -381,6 +381,7 @@ export const stateDefs = {
 		"The linked workflow budget, from its envelope and ledger.",
 	),
 	ScheduledPromptInfo: { id: "number", text: "string", dueAt: doc("number", "Epoch milliseconds.") },
+	SpendTotals: doc({ cost: "number", tokens: "number" }, "Dollars and tokens (input + output + cache write)."),
 	SessionStats: {
 		"sessionFile?": "string",
 		sessionId: "string",
@@ -398,6 +399,14 @@ export const stateDefs = {
 			"Calls whose provider reported no token counts: `tokens` and `cost` undercount them.",
 		),
 		"aiu?": doc("SessionAiu", "Server-reported AI credits of the session and its subagent tree."),
+		"taskResults?": doc(
+			"SpendTotals",
+			"Completed `task` results' usage counted in `tokens`/`cost` (tokens: input + output + cache write).",
+		),
+		"subagentTree?": doc(
+			"SpendTotals",
+			"The subagent tree's spend (running, parked, finished); overlaps `taskResults`.",
+		),
 		"routedModels?": "Record<string, number>",
 		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),
 		"contextUsage?": "ContextUsage",
