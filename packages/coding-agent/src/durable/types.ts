@@ -45,6 +45,10 @@ export interface BotRecord {
 	ownedEnvelope?: string;
 	/** Spending policy; absent: `frugal`. */
 	policy?: BotPolicy;
+	/** `fresh` (default): a new task starts a new session; `reuse` resumes `sessionFile`. */
+	session?: "fresh" | "reuse";
+	/** Final text of the previous run (bounded), carried into the next fresh session. */
+	lastSummary?: string;
 	/** Absent on records that predate it: `full`. */
 	autonomy?: BotAutonomy;
 	state: BotState;

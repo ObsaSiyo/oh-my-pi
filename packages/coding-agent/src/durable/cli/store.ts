@@ -141,6 +141,10 @@ export const actions: Record<string, BotAction> = {
 			const policy = policyFlag(flags);
 			if (policy !== undefined && policy !== "frugal" && policy !== "standard") return fail(policy, 2);
 			if (policy !== undefined) patch.policy = policy;
+			const sess = str(flags, "session");
+			if (sess !== undefined && sess !== "fresh" && sess !== "reuse")
+				return fail(`Invalid --session: ${sess} (use fresh or reuse)`, 2);
+			if (sess !== undefined) patch.session = sess;
 			if (str(flags, "skills") !== undefined) patch.skills = list(str(flags, "skills")) ?? [];
 			if (str(flags, "spec") !== undefined) patch.specs = list(str(flags, "spec")) ?? [];
 			for (const key of ["role", "model", "thinking", "workflow"] as const) {
@@ -151,7 +155,7 @@ export const actions: Record<string, BotAction> = {
 			}
 			if (Object.keys(patch).length === 0)
 				return fail(
-					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--thinking level] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard]",
+					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--thinking level] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard] [--session fresh|reuse]",
 					2,
 				);
 			try {

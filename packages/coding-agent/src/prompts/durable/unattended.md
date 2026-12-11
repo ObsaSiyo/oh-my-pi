@@ -13,7 +13,12 @@ The owner granted you authority once, at creation, for this role{% if workflowId
 ## Role
 
 {{role}}
-{% if memory %}
+{% if previous %}
+
+## Previous run (summary)
+
+{{previous}}
+{% endif %}{% if memory %}
 
 {{memory}}
 {% endif %}

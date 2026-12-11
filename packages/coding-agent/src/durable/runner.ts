@@ -88,6 +88,16 @@ const TODO_WATCH_PAGE = 200;
 export const ENDPOINT_WAIT_MS = 15_000;
 const ENDPOINT_POLL_MS = 250;
 /** Endpoint refusals that guarantee the prompt was not taken, so a later retry acts at most once. */
+/** Routine-driven wakes keep the bot's own small session; every other source starts a new one. */
+const REUSE_SOURCES: Record<string, true> = { routine: true, schedule: true, loop: true };
+/** Cap on the previous run's final text carried into a fresh session. */
+const MAX_SUMMARY_BYTES = 1536;
+
+function clipSummary(text: string): string {
+	const buf = Buffer.from(text, "utf8");
+	return buf.length <= MAX_SUMMARY_BYTES ? text : `${buf.subarray(0, MAX_SUMMARY_BYTES).toString("utf8")}…`;
+}
+
 const RETRYABLE_ERRORS: Record<string, true> = { busy: true, stale_session: true, unavailable: true };
 
 export interface BotRegistry {
@@ -328,8 +338,15 @@ export class Supervisor {
 			this.#deps.clearTimer(session.idleTimer);
 			session.idleTimer = undefined;
 		}
+		const fresh = (bot.session ?? "fresh") === "fresh" && !REUSE_SOURCES[wake.source.kind];
+		if (session && fresh) {
+			// A new task never inherits the idle child's grown context.
+			this.#sessions.delete(bot.id);
+			this.#detach(session);
+			session = undefined;
+		}
 		if (!session) {
-			session = this.#attach(bot.id, this.#deps.spawn(await this.#spawnSpec(bot)));
+			session = this.#attach(bot.id, this.#deps.spawn(await this.#spawnSpec(bot, fresh)));
 			send(session, { id: `automation-${++this.#seq}`, type: "set_automation", enabled: true });
 		}
 		const run = newRun(wake.id, wake.requestId);
@@ -470,12 +487,12 @@ export class Supervisor {
 		await this.#deps.journal(session.botId, "todo_steer", { wakeId: run.wakeId, requestId, signal, ok });
 	}
 
-	async #spawnSpec(bot: BotRecord): Promise<ChildSpawn> {
+	async #spawnSpec(bot: BotRecord, fresh = false): Promise<ChildSpawn> {
 		const args = [...this.#deps.command.args, "--mode", "rpc"];
-		if (bot.sessionFile) args.push("--session", bot.sessionFile);
+		if (bot.sessionFile && !fresh) args.push("--session", bot.sessionFile);
 		if (bot.model) args.push("--model", bot.model);
 		if (bot.thinking) args.push("--thinking", bot.thinking);
-		args.push("--append-system-prompt", await this.#directive(bot));
+		args.push("--append-system-prompt", await this.#directive(bot, fresh));
 		return {
 			application: this.#deps.command.application,
 			args,
@@ -490,7 +507,7 @@ export class Supervisor {
 	}
 
 	/** The unattended directive every supervised run carries (role, grant, memory), bounded by their caps. */
-	async #directive(bot: BotRecord): Promise<string> {
+	async #directive(bot: BotRecord, fresh = false): Promise<string> {
 		return prompt.render(unattendedTemplate, {
 			name: bot.name,
 			role: bot.role,
@@ -498,6 +515,7 @@ export class Supervisor {
 			skills: (bot.skills ?? []).join(", "),
 			frugal: botPolicy(bot) === "frugal" ? "yes" : "",
 			memory: (await this.#deps.memory?.(bot.id)) ?? "",
+			previous: fresh ? clipSummary(bot.lastSummary ?? "") : "",
 		});
 	}
 
@@ -681,7 +699,9 @@ export class Supervisor {
 		const bot = await this.#updateBot(session.botId, {
 			state: "idle",
 			...(sessionFile ? { sessionFile } : {}),
+			...(run.summary ? { lastSummary: clipSummary(run.summary) } : {}),
 		});
+		if (sessionFile) await this.#deps.journal(session.botId, "session_file", { sessionFile, wakeId: run.wakeId });
 		// A takeover owns the session now: hand the file over by closing the child.
 		if (bot?.state === "paused") this.#close(session);
 		else this.#armIdle(session);
@@ -740,6 +760,15 @@ export class Supervisor {
 	/** End-of-input: the graceful stop of an RPC child. */
 	#close(session: Session): void {
 		session.child.closeInput();
+	}
+
+	/** Drop a superseded child: its exit no longer touches the bot's live session. */
+	#detach(session: Session): void {
+		if (session.idleTimer !== undefined) this.#deps.clearTimer(session.idleTimer);
+		session.idleTimer = undefined;
+		session.detached = true;
+		session.ui.abort();
+		this.#close(session);
 	}
 
 	/** Patch the bot; a takeover's `paused` is never overwritten by unattended bookkeeping. */

@@ -131,6 +131,7 @@ function bot(id: string, patch: Partial<BotRecord> = {}): BotRecord {
 		createdAt: 0,
 		updatedAt: 0,
 		revision: 1,
+		session: "reuse",
 		...patch,
 	};
 }
@@ -243,7 +244,7 @@ const killAll = (h: Harness) => {
 describe("Supervisor", () => {
 	it("delivers a due wake through the child's automation endpoint with its requestId, then settles the bot", async () => {
 		const h = harness("ok");
-		h.bots.set("b1", bot("b1", { sessionFile: "/sessions/old.jsonl" }));
+		h.bots.set("b1", bot("b1", { sessionFile: "/sessions/old.jsonl", session: "reuse" }));
 		const w = wake(h, "b1", "req-1");
 		const sup = new Supervisor(h.deps);
 		const runs = await sup.tick();
@@ -264,7 +265,7 @@ describe("Supervisor", () => {
 		expect(log.some(m => m.type === "prompt")).toBe(false);
 		expect(h.queue.get(w.id)?.status).toBe("delivered");
 		expect(h.bots.get("b1")).toMatchObject({ state: "idle", sessionFile: "/sessions/s1.jsonl" });
-		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end"]);
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end", "session_file"]);
 		// Idle child is closed after idleMs on the injected timer.
 		const idle = h.timers.find(t => t.ms === 60_000 && !t.cleared);
 		expect(idle).toBeDefined();
@@ -461,6 +462,26 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
+	it("starts a new session per manual wake, carrying only a bounded previous-run summary", async () => {
+		const h = harness("ok");
+		h.bots.set("b1", bot("b1", { sessionFile: "/sessions/old.jsonl", session: "fresh" }));
+		const sup = new Supervisor(h.deps);
+		wake(h, "b1", "req-1");
+		expect((await (await sup.tick())[0].done).status).toBe("completed");
+		h.bots.set("b1", { ...h.bots.get("b1")!, lastSummary: "x".repeat(5000) });
+		wake(h, "b1", "req-2");
+		expect((await (await sup.tick())[0].done).status).toBe("completed");
+		expect(h.spawned).toHaveLength(2);
+		for (const spec of h.spawned) expect(spec.args).not.toContain("--session");
+		const argv = h.spawned[1].args;
+		const directive = argv[argv.indexOf("--append-system-prompt") + 1];
+		expect(directive).toContain("Previous run (summary)");
+		expect(directive.length).toBeLessThan(6000);
+		expect(h.events.map(e => e.type)).toContain("session_file");
+		killAll(h);
+		await sup.stop("test");
+	});
+
 	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
 		const h = harness("ok");
 		h.deps.memory = async () => "## Memory\n- [note] prefers small PRs";
@@ -559,7 +580,7 @@ describe("Supervisor", () => {
 		expect(await run.done).toEqual({ status: "retry", error: "busy: fake busy" });
 		expect(h.queue.get(w.id)).toMatchObject({ status: "pending", dueAt: 3_000, attempts: 1 });
 		expect(received(h).some(m => m.type === "queued_prompt")).toBe(false);
-		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end"]);
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end", "session_file"]);
 		expect(h.events[2].data).toMatchObject({ status: "retry", retryAt: 3_000 });
 		expect(h.bots.get("b1")?.state).toBe("idle");
 		killAll(h);
