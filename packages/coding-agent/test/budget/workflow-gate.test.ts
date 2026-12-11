@@ -167,4 +167,16 @@ describe("requestReservation", () => {
 		expect(reservation.tokens).toBeGreaterThan(1000);
 		expect(reservation.usd).toBeGreaterThan(0);
 	});
+
+	it("counts only what is sent (system prompt, messages, tool name/description/parameters), not live objects a tool holds", () => {
+		// A real session's tool objects reference the live session (megabytes when serialized); the provider
+		// receives only each tool's name, description and parameter schema.
+		const session = { transcript: "x".repeat(3_000_000) };
+		const tool = { name: "read", description: "Read a file", parameters: { type: "object" }, session, execute() {} };
+		const context = { systemPrompt: ["You are omp."], messages: [], tools: [tool] } as never;
+		const priced = model({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+		const sent = { systemPrompt: ["You are omp."], messages: [], tools: [{ name: "read", description: "Read a file", parameters: { type: "object" } }] };
+		const prompt = Math.ceil(JSON.stringify(sent).length / 3);
+		expect(requestReservation(priced, context, { maxTokens: 100 }).tokens).toBe(prompt + 100);
+	});
 });

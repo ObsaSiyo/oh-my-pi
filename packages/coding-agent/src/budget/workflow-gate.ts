@@ -97,14 +97,27 @@ export function requestReservation(model: Model, context: RequestContext, option
 	const maxOutput = options?.maxTokens ?? model.maxTokens ?? undefined;
 	if (maxOutput === undefined || !(maxOutput > 0)) return {};
 	const allowance = Math.min(maxOutput, WORKFLOW_OUTPUT_ALLOWANCE);
-	// Conservative prompt-token count: one token per three serialized characters, with each image's
-	// encoded bytes replaced by a fixed per-image bound.
-	// A live session context can hold cyclic objects (tools); each object is counted once.
+	// Conservative prompt-token count over what the provider receives (system prompt, messages and each
+	// tool's name, description and parameter schema): one token per three serialized characters, with
+	// each image's encoded bytes replaced by a fixed per-image bound. Tool objects in a live session hold
+	// references to the session itself; serializing them would count megabytes that are never sent.
+	const ctx = context as { systemPrompt?: unknown; messages?: unknown; tools?: unknown };
+	const wireTool = (tool: unknown): unknown => {
+		if (typeof tool !== "object" || tool === null) return tool;
+		const { name, description, parameters } = tool as { name?: unknown; description?: unknown; parameters?: unknown };
+		return { name, description, parameters };
+	};
+	const sent = {
+		systemPrompt: ctx.systemPrompt,
+		messages: ctx.messages,
+		tools: Array.isArray(ctx.tools) ? ctx.tools.map(wireTool) : undefined,
+	};
+	// Messages can still hold cyclic objects; each object is counted once.
 	let images = 0;
 	const seen = new WeakSet<object>();
 	let text: string;
 	try {
-		text = JSON.stringify(context, (key, value) => {
+		text = JSON.stringify(sent, (key, value) => {
 			if (key === "data" && typeof value === "string") {
 				images++;
 				return "";
