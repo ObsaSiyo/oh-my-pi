@@ -26,6 +26,15 @@ async function resolve(name: string | undefined): Promise<BotRecord | number> {
 	return bot ?? fail(`Unknown bot: ${name}`);
 }
 
+/** `a, b` → `["a","b"]`; undefined when the flag is absent or empty. */
+function list(value: string | undefined): string[] | undefined {
+	const items = value
+		?.split(",")
+		.map(v => v.trim())
+		.filter(Boolean);
+	return items && items.length > 0 ? items : undefined;
+}
+
 function autonomyFlag(flags: BotFlags): BotAutonomy | undefined | string {
 	const value = str(flags, "autonomy");
 	if (value === undefined || value === "full" || value === "supervised") return value;
@@ -61,7 +70,7 @@ function describeBot(b: BotRecord): string {
 export const actions: Record<string, BotAction> = {
 	"bot-create": {
 		summary:
-			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id] [--budget <usd>] [--autonomy full|supervised]",
+			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id] [--budget <usd>] [--autonomy full|supervised] [--skills a,b] [--spec path,path]",
 		async run(args, flags) {
 			const [name] = args;
 			const role = str(flags, "role");
@@ -90,6 +99,8 @@ export const actions: Record<string, BotAction> = {
 						.filter(Boolean),
 					workflowId: str(flags, "workflow") ?? (budget !== undefined ? `bot-${name}` : undefined),
 					autonomy,
+					skills: list(str(flags, "skills")),
+					specs: list(str(flags, "spec")),
 				});
 			} catch (err) {
 				return fail(err instanceof Error ? err.message : String(err));
@@ -123,7 +134,7 @@ export const actions: Record<string, BotAction> = {
 	},
 	"bot-set": {
 		summary:
-			"Change a bot's settings: omp automation bot-set <name> [--autonomy full|supervised] [--role text] [--model m] [--workflow id]",
+			"Change a bot's settings: omp automation bot-set <name> [--autonomy full|supervised] [--role text] [--model m] [--workflow id] [--skills a,b] [--spec path,path]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -131,6 +142,8 @@ export const actions: Record<string, BotAction> = {
 			if (autonomy !== undefined && autonomy !== "full" && autonomy !== "supervised") return fail(autonomy, 2);
 			const patch: BotPatch = {};
 			if (autonomy !== undefined) patch.autonomy = autonomy;
+			if (str(flags, "skills") !== undefined) patch.skills = list(str(flags, "skills")) ?? [];
+			if (str(flags, "spec") !== undefined) patch.specs = list(str(flags, "spec")) ?? [];
 			for (const key of ["role", "model", "workflow"] as const) {
 				const value = str(flags, key);
 				if (value === undefined) continue;
@@ -139,7 +152,7 @@ export const actions: Record<string, BotAction> = {
 			}
 			if (Object.keys(patch).length === 0)
 				return fail(
-					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--workflow id]",
+					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--workflow id] [--skills a,b] [--spec path]",
 					2,
 				);
 			try {

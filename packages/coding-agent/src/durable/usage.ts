@@ -66,6 +66,10 @@ export interface SubagentUsageRow {
 	id: string;
 	status: string;
 	parentToolCallId?: string;
+	parentId?: string;
+	agent?: string;
+	/** What it does now: its current tool, stage or description. */
+	activity?: string;
 	tokens?: number;
 	cost?: number;
 	sessionFile?: string;
@@ -88,6 +92,11 @@ export function activeSubagents(rows: readonly SubagentUsageRow[]): number {
 	return n;
 }
 
+function subagentActivity(s: Record<string, unknown>): { activity?: string } {
+	const v = [s.currentTool, s.stage, s.description].find(x => typeof x === "string" && x);
+	return typeof v === "string" ? { activity: v.replace(/\s+/g, " ").slice(0, 60) } : {};
+}
+
 /** Rows of a `subagents` op value; `[]` when malformed. */
 export function readSubagentRows(value: unknown): SubagentUsageRow[] {
 	const listed = isRecord(value) && Array.isArray(value.subagents) ? value.subagents : [];
@@ -98,6 +107,9 @@ export function readSubagentRows(value: unknown): SubagentUsageRow[] {
 			id: s.id,
 			status: String(s.status ?? "unknown"),
 			...(typeof s.parentToolCallId === "string" ? { parentToolCallId: s.parentToolCallId } : {}),
+			...(typeof s.parentId === "string" ? { parentId: s.parentId } : {}),
+			...(typeof s.agent === "string" ? { agent: s.agent } : {}),
+			...subagentActivity(s),
 			...(typeof s.tokens === "number" ? { tokens: s.tokens } : {}),
 			...(typeof s.cost === "number" ? { cost: s.cost } : {}),
 			...(typeof s.sessionFile === "string" ? { sessionFile: s.sessionFile } : {}),

@@ -470,6 +470,7 @@ export class Supervisor {
 			name: bot.name,
 			role: bot.role,
 			workflowId: bot.workflowId ?? "",
+			skills: (bot.skills ?? []).join(", "),
 			memory: (await this.#deps.memory?.(bot.id)) ?? "",
 		});
 	}

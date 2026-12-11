@@ -248,7 +248,11 @@ export default class Automation extends Command {
 		const request = automationRequest(action as EndpointAction, { ...flags, session: target.session });
 		let result: AutomationResult<unknown>;
 		try {
-			result = await requestAutomation(request, { pid: target.pid });
+			// A long-poll tells the host who is watching (`clients` op, the Durable bots panel).
+			const watching = request.op === "events" && Number(request.waitMs) > 0;
+			result = await requestAutomation(watching ? { ...request, client: cliClient() } : request, {
+				pid: target.pid,
+			});
 		} catch (error) {
 			process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
 			process.exitCode = 1;
@@ -257,6 +261,14 @@ export default class Automation extends Command {
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 		if (!result.ok) process.exitCode = 1;
 	}
+}
+
+/** This CLI process, as the host's `clients` op lists it. */
+function cliClient(): { pid: number; argv: string[] } {
+	return {
+		pid: process.pid,
+		argv: ["omp", "automation", ...process.argv.slice(process.argv.indexOf("automation") + 1)],
+	};
 }
 
 /** Resolve a bot name or id to its id; throws on an unknown bot. */
@@ -327,7 +339,9 @@ function numberField(value: unknown, field: string): number | undefined {
 async function followEvents(pid: number | undefined, after: number | undefined): Promise<void> {
 	class Refused extends Error {}
 	const read = async (request: AutomationRequest): Promise<unknown> => {
-		const result = await requestAutomation(request, { pid });
+		const result = await requestAutomation(request.op === "events" ? { ...request, client: cliClient() } : request, {
+			pid,
+		});
 		if (result.ok) return result.value;
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 		throw new Refused();

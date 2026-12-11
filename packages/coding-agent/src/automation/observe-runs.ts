@@ -3,6 +3,7 @@
  * retries, notices and compactions, fed into the journal from `AgentSession.subscribe`,
  * plus the `events` long-poll op. `status` reads the live session at call time.
  */
+import { LOADED_BUILD_STAMP } from "./build-stamp";
 import type { AgentSessionEvent } from "../session/agent-session-events";
 import type { SessionStats } from "../session/agent-session-types";
 import type { AutomationResult } from "./local-endpoint";
@@ -320,6 +321,8 @@ export function createRunsObservation(ctx: ObservationContext): RunsObservation 
 				lastAssistant: lastAssistant === undefined ? undefined : bounded(lastAssistant, MAX_MESSAGE),
 				context: session.getContextUsage(),
 				stats: session.getSessionStats(),
+				model: session.model?.id,
+				build: LOADED_BUILD_STAMP,
 			};
 		},
 		ops: {

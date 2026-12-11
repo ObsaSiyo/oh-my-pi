@@ -112,6 +112,8 @@ export interface CreateBotInput {
 	sessionFile?: string;
 	/** Defaults to `full`. */
 	autonomy?: BotAutonomy;
+	skills?: string[];
+	specs?: string[];
 }
 
 export type BotPatch = Partial<Omit<BotRecord, "id" | "createdAt" | "updatedAt" | "revision">>;

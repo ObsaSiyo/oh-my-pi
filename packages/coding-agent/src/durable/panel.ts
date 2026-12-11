@@ -8,13 +8,19 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { formatDuration, isRecord } from "@oh-my-pi/pi-utils";
+import { installedBuildStamp } from "../automation/build-stamp";
+import { readLedger, readProjectLedger, readWorkspace } from "./panel-sources";
+import { openRoutineStore } from "./routines";
+import { openWakeQueue } from "./wakes";
+import { argsPreview, diagnose, openTool, runStartIndex, skillsRead, specsTouched } from "./diagnostics";
+import { buildSubLines, type SubLine, type SubtreeFacts } from "./subtree";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { defaultSurfaceDeps } from "./cli/surfaces";
 import { type BotHost, botHost } from "./hosts";
 import { pending } from "./inbox";
 import { botsRoot } from "./store";
-import { type StatusRow, statusRows, type SurfaceDeps } from "./surfaces";
-import type { BotEvent, BotId, BotState, InboxItem } from "./types";
+import { nextRoutineFire, type StatusRow, statusRows, type SurfaceDeps } from "./surfaces";
+import type { BotEvent, BotId, BotRecord, BotState, InboxItem } from "./types";
 import { fillSubagentUsage } from "./subagent-usage";
 import {
 	activeSubagents,
@@ -46,6 +52,20 @@ export interface BotPanelDeps extends SurfaceDeps {
 	fillSubagentUsage(rows: readonly SubagentUsageRow[]): Promise<SubagentUsageRow[]>;
 	/** A task file's text; undefined when unreadable. */
 	readTaskFile(file: string): Promise<string | undefined>;
+	/** Workspace state of `cwd` (branch, dirty files, ahead of upstream, last commit); cheap, cached by the caller. */
+	workspace?(
+		cwd: string,
+	): Promise<{ branch?: string; dirty: number; ahead?: number; lastCommitAt?: number } | undefined>;
+	/** The bot's cost ledger: its linked envelope, else its per-session cost log. */
+	ledger?(
+		bot: BotRecord,
+	): Promise<{ reserved: number; settled: number; unknown: number; remaining?: number } | undefined>;
+	/** The project ledger (task cards) named by the workspace. */
+	projectLedger?(cwd: string): Promise<{ name: string; open: number; closed: number } | undefined>;
+	/** Time-based routines of a bot with their next fire. */
+	routines?(botId: BotId): Array<{ name: string; nextAt: number }> | Promise<Array<{ name: string; nextAt: number }>>;
+	/** The installed build stamp, to spot a child running an older build. */
+	installedBuild?(): string | undefined;
 	/** Commits on the workspace's branch after `base` (its HEAD at run start); undefined when unknown. */
 	commitsSince(cwd: string, base: string): Promise<number | undefined>;
 }
@@ -74,6 +94,8 @@ export interface BotPanelRow {
 	commits?: number;
 	subagents?: number;
 	nextWakeAt?: number;
+	/** Sub-lines under the row, in section order (unfolded). */
+	lines?: SubLine[];
 	/**
 	 * One line. During a run, only that run: its active tool with an args preview, else its latest
 	 * tool or message, else `starting…`. Otherwise the last run, labelled `last run: …`.
@@ -199,6 +221,11 @@ function lastResultText(events: readonly BotEvent[]): string | undefined {
 interface LiveHost {
 	observation?: Record<string, unknown>;
 	subagents?: SubagentUsageRow[];
+	todos?: Array<{ content: string; status: string }>;
+	jobs?: Array<{ label: string; status: string; startedAt: number }>;
+	clients?: Array<{ command: string; pid?: number; since?: number }>;
+	/** A host was expected but its status did not answer. */
+	down?: boolean;
 }
 
 /**
@@ -298,6 +325,20 @@ export function defaultBotPanelDeps(root: string = botsRoot()): BotPanelDeps {
 		pendingApprovals: botId => pending(botId, { root }),
 		now: Date.now,
 		fillSubagentUsage,
+		workspace: readWorkspace,
+		ledger: readLedger,
+		projectLedger: readProjectLedger,
+		installedBuild: installedBuildStamp,
+		routines: botId => {
+			const queue = openWakeQueue({ root });
+			const now = Date.now();
+			return openRoutineStore({ root, queue })
+				.listRoutines(botId)
+				.flatMap(r => {
+					const at = nextRoutineFire([r], queue.list(botId), now);
+					return at === undefined ? [] : [{ name: r.name, nextAt: at }];
+				});
+		},
 		readTaskFile: file =>
 			Bun.file(file)
 				.text()
@@ -373,6 +414,123 @@ async function runProgress(
 	return out;
 }
 
+const SPEC_STATUS_RE = /\*\*Status:\*\*\s*(.+)/;
+
+/** Status line of a spec's text (`**Status:** draft`), first words. */
+export function specStatus(text: string): string | undefined {
+	return text.match(SPEC_STATUS_RE)?.[1]?.replace(/\s+/g, " ").trim().slice(0, 40);
+}
+
+async function specFacts(
+	deps: BotPanelDeps,
+	bot: BotRecord,
+	events: readonly BotEvent[],
+	runStart: number,
+	row: BotPanelRow,
+): Promise<SubtreeFacts["specs"]> {
+	const paths = [...(bot.specs ?? []), ...specsTouched(events, runStart)];
+	const out: SubtreeFacts["specs"] = [];
+	for (const spec of [...new Set(paths)].slice(0, 4)) {
+		const name = path.basename(spec).replace(/\.md$/, "");
+		const text = await deps.readTaskFile(path.resolve(bot.cwd, spec));
+		const card = await deps.readTaskFile(path.resolve(bot.cwd, ".omp/tasks", `${name}.md`));
+		const cards = (card === undefined ? undefined : countCards(card)) ?? row.cards;
+		const status = text === undefined ? undefined : specStatus(text);
+		out.push({
+			name,
+			...(status ? { status } : {}),
+			...(cards ? { cards: { done: cards.done, total: cards.total } } : {}),
+		});
+	}
+	return out;
+}
+
+/** The sub-lines of a bot row from everything the panel can read (see {@link buildSubLines}). */
+async function rowLines(
+	deps: BotPanelDeps,
+	bot: BotRecord | undefined,
+	status: StatusRow,
+	events: readonly BotEvent[],
+	live: LiveHost | undefined,
+	row: BotPanelRow,
+): Promise<SubLine[]> {
+	if (!bot) return [];
+	const now = deps.now();
+	const running = row.runStartedAt !== undefined || status.state === "running";
+	const start = runStartIndex(events);
+	const obs = live?.observation;
+	const open = running ? openTool(events, start, now) : undefined;
+	let message: string | undefined;
+	for (let i = events.length - 1; i > start && message === undefined; i--) {
+		if ((events[i].type as string) === "message") message = textField(events[i].data.text);
+	}
+	const todos = live?.todos ?? [];
+	const done = row.todos?.done ?? todos.filter(t => t.status === "completed").length;
+	const total = row.todos?.total ?? todos.length;
+	const lag = (!!row.cards && done < row.cards.done) || ((row.commits ?? 0) > 0 && done === 0 && total > 0);
+	const pendingWakes = (await deps.pendingWakes(bot.id))
+		.filter(w => w.status === "pending")
+		.toSorted((a, b) => a.dueAt - b.dueAt);
+	const [spec, ledger, project, routines, workspace] = await Promise.all([
+		specFacts(deps, bot, events, start, row),
+		deps.ledger?.(bot),
+		deps.projectLedger?.(bot.cwd),
+		deps.routines?.(bot.id),
+		deps.workspace?.(bot.cwd),
+	]);
+	const ctx =
+		obs && isRecord(obs.context) && typeof obs.context.percent === "number" ? obs.context.percent : undefined;
+	let handoffs = 0;
+	for (let i = events.length - 1; i > start; i--) if (events[i].type === "handoff_in") handoffs++;
+	const warnings = diagnose({
+		events,
+		now,
+		state: status.state,
+		pausedReason: bot.pausedReason,
+		running,
+		requiredSkills: bot.skills ?? [],
+		childBuild: typeof obs?.build === "string" ? obs.build : undefined,
+		installedBuild: deps.installedBuild?.(),
+		endpointDown: live?.down === true,
+	});
+	return buildSubLines({
+		now,
+		running,
+		...(open
+			? { tool: { name: open.name, args: open.args, elapsedMs: open.elapsedMs } }
+			: running && isRecord(obs?.activeTool) && typeof obs.activeTool.name === "string"
+				? { tool: { name: obs.activeTool.name, args: argsPreview(textField(obs.activeTool.args) ?? "") } }
+				: {}),
+		...(message ? { message } : {}),
+		warnings,
+		...(total > 0 ? { todos: { items: todos, done, total, lag } } : {}),
+		specs: spec,
+		...(ledger ? { ledger } : {}),
+		...(project ? { project } : {}),
+		subagents: (live?.subagents ?? []).map(a => ({
+			id: a.id,
+			status: a.status,
+			...(a.parentId ? { parentId: a.parentId } : {}),
+			...(a.agent ? { agent: a.agent } : {}),
+			...(a.activity ? { activity: a.activity } : {}),
+			...(a.cost !== undefined ? { cost: a.cost } : {}),
+		})),
+		jobs: (live?.jobs ?? []).map(j => ({ label: j.label, status: j.status, elapsedMs: now - j.startedAt })),
+		wakes: {
+			queued: pendingWakes.length,
+			...(pendingWakes[0] ? { nextAt: pendingWakes[0].dueAt, nextPrompt: pendingWakes[0].prompt } : {}),
+		},
+		routines: routines ?? [],
+		...(workspace ? { workspace } : {}),
+		skills: bot.skills ?? skillsRead(events),
+		...(typeof obs?.model === "string" ? { model: obs.model } : {}),
+		...(ctx !== undefined ? { contextPercent: ctx } : {}),
+		watchers: live?.clients ?? [],
+		pendingApprovals: row.pendingApprovals,
+		unreadHandoffs: handoffs,
+	});
+}
+
 /** Whether any bot exists, at the cost of one `readdir` (none while the root is missing). */
 export async function anyBots(root: string): Promise<boolean> {
 	try {
@@ -382,20 +540,58 @@ export async function anyBots(root: string): Promise<boolean> {
 	}
 }
 
+function readTodos(value: unknown): Array<{ content: string; status: string }> {
+	const out: Array<{ content: string; status: string }> = [];
+	const phases = isRecord(value) && Array.isArray(value.phases) ? value.phases : [];
+	for (const phase of phases)
+		if (isRecord(phase) && Array.isArray(phase.tasks))
+			for (const t of phase.tasks)
+				if (isRecord(t))
+					out.push({ content: oneLine(String(t.content ?? "")), status: String(t.status ?? "pending") });
+	return out;
+}
+
 /** A live host's status and its subagents (usage filled from their session files where missing). */
 async function observe(deps: BotPanelDeps, botId: BotId): Promise<LiveHost & { host?: BotHost }> {
 	const host = await deps.host(botId);
-	if (!host) return {};
-	const [status, listed] = await Promise.all([
+	if (!host) return { down: true };
+	const [status, listed, todoValue, jobValue, clientValue] = await Promise.all([
 		ask(deps, host, { op: "status" }),
 		ask(deps, host, { op: "subagents" }),
+		ask(deps, host, { op: "todos" }),
+		ask(deps, host, { op: "jobs" }),
+		ask(deps, host, { op: "clients" }),
 	]);
 	const observation = isRecord(status) && isRecord(status.observation) ? status.observation : undefined;
+	const todos = readTodos(todoValue);
+	const jobs = (isRecord(jobValue) && Array.isArray(jobValue.jobs) ? jobValue.jobs : []).flatMap(j =>
+		isRecord(j) && j.status === "running" && typeof j.startedAt === "number"
+			? [{ label: String(j.label ?? j.id ?? "job"), status: "running", startedAt: j.startedAt }]
+			: [],
+	);
+	const clients = (isRecord(clientValue) && Array.isArray(clientValue.clients) ? clientValue.clients : []).flatMap(c =>
+		isRecord(c) && typeof c.command === "string"
+			? [
+					{
+						command: c.command,
+						...(typeof c.pid === "number" ? { pid: c.pid } : {}),
+						...(typeof c.since === "number" ? { since: c.since } : {}),
+					},
+				]
+			: [],
+	);
 	const subagents =
 		isRecord(listed) && Array.isArray(listed.subagents)
 			? await deps.fillSubagentUsage(readSubagentRows(listed))
 			: undefined;
-	return { host, ...(observation ? { observation } : {}), ...(subagents ? { subagents } : {}) };
+	return {
+		host,
+		todos,
+		jobs,
+		clients,
+		...(observation ? { observation } : { down: true }),
+		...(subagents ? { subagents } : {}),
+	};
 }
 
 /** Every bot's panel row; `[]` without touching the store when no bot exists. */
@@ -413,7 +609,9 @@ export async function loadBotPanel(deps: BotPanelDeps): Promise<BotPanelRow[]> {
 					: observe(deps, status.id).catch(() => undefined),
 			]);
 			const row = buildRow(status, events, live, approvals.length, byId.get(status.id)?.pausedReason, deps.now());
-			return Object.assign(row, await runProgress(deps, byId.get(status.id), events));
+			Object.assign(row, await runProgress(deps, byId.get(status.id), events));
+			row.lines = await rowLines(deps, byId.get(status.id), status, events, live, row);
+			return row;
 		}),
 	);
 }
@@ -428,17 +626,8 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 		deps.pendingApprovals(botId),
 		observe(deps, botId),
 	]);
-	const [todosValue, subagentsValue] = await Promise.all([
-		ask(deps, live.host, { op: "todos" }),
-		ask(deps, live.host, { op: "subagents" }),
-	]);
-	const todos: BotTodo[] = [];
-	const phases = isRecord(todosValue) && Array.isArray(todosValue.phases) ? todosValue.phases : [];
-	for (const phase of phases)
-		if (isRecord(phase) && Array.isArray(phase.tasks))
-			for (const task of phase.tasks)
-				if (isRecord(task))
-					todos.push({ content: oneLine(String(task.content ?? "")), status: String(task.status ?? "pending") });
+	const subagentsValue = await ask(deps, live.host, { op: "subagents" });
+	const todos: BotTodo[] = live.todos ?? [];
 	const filled = new Map((live.subagents ?? []).map(row => [row.id, row]));
 	const subagents: BotSubagent[] = [];
 	const listed = isRecord(subagentsValue) && Array.isArray(subagentsValue.subagents) ? subagentsValue.subagents : [];
@@ -456,6 +645,7 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 		buildRow(status, events, live, approvals.length, bot?.pausedReason, deps.now()),
 		await runProgress(deps, bot, events),
 	);
+	row.lines = await rowLines(deps, bot, status, events, live, row);
 	return {
 		row,
 		events: events.slice(-50),

@@ -15,6 +15,7 @@ import { type Block, defineRolePainter, EMPTY_BLOCK, type Hit, type PaintContext
 import { truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import type { BotPanelRow } from "../../../durable/panel";
+import { foldSubLines } from "../../../durable/subtree";
 import type { BotState } from "../../../durable/types";
 import { type DurableBotsHudModel, durableBotLine, durableBotRowText, durableBotsQuiet } from "../../dock/durable-bots";
 import { subagentLayout } from "../../dock/subagents";
@@ -89,8 +90,29 @@ function paintDurableBots(node: UiNode, cx: PaintContext): Block {
 		const top = rows.length;
 		const line = botLine(theme, bot, now, Math.max(0, content - visibleWidth(lead)));
 		rows.push(`${pad}${truncate(`${lead}${line.head}`, content, "")}`);
-		if (line.activity) {
-			const guide = last ? "    " : ` ${dim(symbols.symbol("tree.vertical"))}  `;
+		const guide = last ? "    " : ` ${dim(symbols.symbol("tree.vertical"))}  `;
+		if (bot.lines && bot.lines.length > 0) {
+			// Every line when the dock is expanded; otherwise the first few and a `… n more` row.
+			const { shown, more } = expanded ? { shown: bot.lines, more: 0 } : foldSubLines(bot.lines);
+			const total = shown.length + (more > 0 ? 1 : 0);
+			const stem = dim(symbols.symbol("tree.vertical"));
+			shown.forEach((sub, i) => {
+				const end = i === total - 1;
+				const nest = sub.depth === 1 ? `${stem}  ` : "";
+				const hook = `${dim(symbols.symbol(end ? "tree.last" : "tree.branch"))} `;
+				const room = Math.max(0, content - visibleWidth(guide) - visibleWidth(nest) - visibleWidth(hook));
+				const text = truncate(durableBotLine(sub.text), room);
+				rows.push(
+					`${pad}${truncate(`${guide}${nest}${hook}${sub.warn ? theme.fg("warning", text) : dim(text)}`, content, "")}`,
+				);
+			});
+			if (more > 0) {
+				const hook = `${dim(symbols.symbol("tree.last"))} `;
+				rows.push(
+					`${pad}${truncate(`${guide}${hook}${dim(`… ${more} more (/bots ${durableBotLine(bot.name)})`)}`, content, "")}`,
+				);
+			}
+		} else if (line.activity) {
 			const hook = `${dim(symbols.symbol("tree.hook"))} `;
 			const room = Math.max(0, content - visibleWidth(guide) - visibleWidth(hook));
 			rows.push(`${pad}${truncate(`${guide}${hook}${dim(truncate(line.activity, room))}`, content, "")}`);

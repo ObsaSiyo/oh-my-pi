@@ -6,6 +6,7 @@ import { type Block, paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/
 import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
 import type { BotDetail, BotPanelRow } from "../../../src/durable/panel";
+import type { SubLine } from "../../../src/durable/subtree";
 import { durableBotDetailText } from "../../../src/modes/view-model/overlays/durable-bot-detail";
 import {
 	DURABLE_BOTS_QUIET_MS,
@@ -55,7 +56,7 @@ describe("durableBotRowText", () => {
 	test("a running bot: elapsed, run tokens and cost, budget pair, todos, subagents, activity", () => {
 		expect(durableBotRowText(running, NOW)).toEqual({
 			state: "running",
-			meta: ["2m5s", "12K tok $0.042", "$0.42 / $5.00", "3/7 todos", "2 subagents"],
+			meta: ["2m5s", "$0.042 ($1.21/hr)", "$0.42 / $5.00", "budget out in 3h47m", "todos 3/7", "2 subagents"],
 			activity: "Reading   the inbox",
 		});
 	});
@@ -72,14 +73,14 @@ describe("durableBotRowText", () => {
 	test("task progress beside the todos, with a lag marker when the todos trail the cards", () => {
 		const progress = { state: "running" as const, cards: { done: 4, total: 6, file: ".omp/tasks/c.md" }, commits: 8 };
 		expect(durableBotRowText(bot("lag", { ...progress, todos: { done: 0, total: 6 } }), NOW).meta).toEqual([
-			"⚠ 0/6 todos",
 			"cards 4/6",
 			"8 commits",
+			"⚠ todos 0/6",
 		]);
 		expect(durableBotRowText(bot("ok", { ...progress, todos: { done: 4, total: 6 } }), NOW).meta).toEqual([
-			"4/6 todos",
 			"cards 4/6",
 			"8 commits",
+			"todos 4/6",
 		]);
 	});
 
@@ -125,11 +126,11 @@ describe("DurableBotsHud", () => {
 			running,
 			bot("bot-b", { name: "Digest", totals: { ...ZERO, runs: 2, cost: 1.5 }, nextWakeAt: NOW + 300_000 }),
 		]);
-		const { rows, block } = paint(() => <DurableBotsHud model={model} />);
+		const { rows, block } = paint(() => <DurableBotsHud model={model} />, 130);
 		expect(rows).toEqual([
 			"",
 			" Durable bots · 1 running",
-			"  ├─ ⟳ Triage running · 2m5s · 12K tok $0.042 · $0.42 / $5.00 · 3/7 todos · 2 subagents",
+			"  ├─ ⟳ Triage running · 2m5s · $0.042 ($1.21/hr) · $0.42 / $5.00 · budget out in 3h47m · todos 3/7 · 2 subagents",
 			"  │  └ Reading   the inbox",
 			"  └─ ○ Digest idle · $1.50 total · wakes in 5m",
 		]);
@@ -145,6 +146,76 @@ describe("DurableBotsHud", () => {
 		const { rows, block } = paint(() => <DurableBotsHud model={model} />);
 		expect(rows).toEqual(["", " Durable bots · 1 idle"]);
 		expect(block.hits?.map(hit => hit.act)).toEqual(["durableBots.toggle"]);
+	});
+});
+
+describe("DurableBotsHud sub-line tree", () => {
+	const MIN = 60_000;
+	const line = (kind: SubLine["kind"], text: string, extra: Partial<SubLine> = {}): SubLine => ({
+		kind,
+		icon: text[0] ?? "",
+		text,
+		depth: 0,
+		...extra,
+	});
+
+	test("renders the costbot / autonomybot tree with connectors, nesting and the warning line", () => {
+		const costbot = bot("bot-c", {
+			name: "costbot",
+			state: "running",
+			runStartedAt: NOW - 36 * MIN,
+			runUsage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1, cost: 15.38 },
+			cards: { done: 5, total: 6, file: ".omp/tasks/c.md" },
+			commits: 8,
+			todos: { done: 0, total: 6 },
+			lines: [
+				line("activity", "▸ bash  bun test test/budget  · 42s"),
+				line("warning", "⚠ old build · silent 12m", { warn: true }),
+				line("subagent", "⟳ Card06Acceptance  task · writing docs/budgets.md · $1.20"),
+				line("subagent", "○ Card06.Helper  explore · done", { depth: 1 }),
+				line("job", "◷ job  bun test  running · 1m10s"),
+				line("workspace", "⌂ feature/cost-awareness · 3 dirty · ↑9 · last commit 6m ago"),
+			],
+		});
+		const idle = bot("bot-a", {
+			name: "autonomybot",
+			totals: { ...ZERO, runs: 1, cost: 7.58 },
+			activity: "last run: completed 3m ago · $7.58",
+			lines: [line("wake", '⧗ next wake in 5m: "Built-in notifications"')],
+		});
+		const model = new DurableBotsHudModel();
+		model.rows.set([costbot, idle]);
+		const { rows } = paint(() => <DurableBotsHud model={model} />, 140);
+		expect(rows).toEqual([
+			"",
+			" Durable bots · 1 running",
+			"  ├─ ⟳ costbot running · 36m · $15.38 ($26/hr) · cards 5/6 · 8 commits · ⚠ todos 0/6",
+			"  │  ├─ ▸ bash  bun test test/budget  · 42s",
+			"  │  ├─ ⚠ old build · silent 12m",
+			"  │  ├─ ⟳ Card06Acceptance  task · writing docs/budgets.md · $1.20",
+			"  │  │  ├─ ○ Card06.Helper  explore · done",
+			"  │  ├─ ◷ job  bun test  running · 1m10s",
+			"  │  └─ ⌂ feature/cost-awareness · 3 dirty · ↑9 · last commit 6m ago",
+			"  └─ ○ autonomybot idle · $7.58 total · last run: completed 3m ago · $7.58",
+			'     └─ ⧗ next wake in 5m: "Built-in notifications"',
+		]);
+	});
+
+	test("folds past six sub-lines into a count; the expanded dock shows them all", () => {
+		const many = bot("bot-m", {
+			name: "busy",
+			state: "running",
+			lines: Array.from({ length: 8 }, (_, i) => line("spec", `§ spec${i}`)),
+		});
+		const model = new DurableBotsHudModel();
+		model.rows.set([many]);
+		const folded = paint(() => <DurableBotsHud model={model} />, 100).rows;
+		expect(folded.filter(r => r.includes("§ spec"))).toHaveLength(6);
+		expect(folded.at(-1)).toBe("     └─ … 2 more (/bots busy)");
+		model.expanded.set(true);
+		const full = paint(() => <DurableBotsHud model={model} />, 100).rows;
+		expect(full.filter(r => r.includes("§ spec"))).toHaveLength(8);
+		expect(full.some(r => r.includes("more (/bots"))).toBe(false);
 	});
 });
 

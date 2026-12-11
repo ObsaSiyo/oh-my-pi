@@ -330,13 +330,62 @@ function boundStatus(status: AutomationStatus): AutomationStatus {
 	};
 }
 
+/** A connected follow/wait client or capture owner, as the CLI described itself. */
+export interface AutomationClient {
+	pid: number;
+	command: string;
+	op: string;
+	since: number;
+	lastSeen: number;
+}
+
+/** Clients seen within this window count as connected (a long poll re-requests within its wait). */
+const CLIENT_WINDOW_MS = MAX_WAIT_MS + 5_000;
+const MAX_CLIENTS = 32;
+
+/** Per-host memory of the clients that identified themselves (`client: { pid, argv }`). */
+export class ClientRegistry {
+	readonly #clients = new Map<string, AutomationClient>();
+	readonly #now: () => number;
+
+	constructor(now: () => number = Date.now) {
+		this.#now = now;
+	}
+
+	/** Record a request's `client` field; malformed ones are ignored. */
+	touch(client: unknown, op: string): void {
+		if (typeof client !== "object" || client === null) return;
+		const { pid, argv } = client as { pid?: unknown; argv?: unknown };
+		if (!Number.isSafeInteger(pid) || !Array.isArray(argv)) return;
+		const command = argv
+			.filter((a): a is string => typeof a === "string")
+			.join(" ")
+			.slice(0, 200);
+		const key = `${String(pid)}:${op}`;
+		const now = this.#now();
+		const known = this.#clients.get(key);
+		if (!known && this.#clients.size >= MAX_CLIENTS) return;
+		this.#clients.set(key, { pid: pid as number, command, op, since: known?.since ?? now, lastSeen: now });
+	}
+
+	/** Connected clients, oldest first. */
+	list(): AutomationClient[] {
+		const now = this.#now();
+		for (const [key, c] of this.#clients) if (now - c.lastSeen > CLIENT_WINDOW_MS) this.#clients.delete(key);
+		return [...this.#clients.values()].toSorted((a, b) => a.since - b.since);
+	}
+}
+
 /** Route one authenticated request; exported for tests of the routing contract. */
 export async function handleAutomationRequest(
 	controller: AutomationHostController,
 	request: Record<string, unknown>,
 	dedupe?: RequestDedupe,
+	clients?: ClientRegistry,
 ): Promise<AutomationResult<unknown>> {
 	const { op } = request;
+	if (typeof op === "string" && request.client !== undefined) clients?.touch(request.client, op);
+	if (op === "clients") return { ok: true, value: { clients: clients?.list() ?? [] } };
 	if (op === "status") return { ok: true, value: boundStatus(controller.status()) };
 	if (typeof op !== "string") return fail("invalid_operation", `Unknown operation: ${String(op)}`);
 	const observed = SESSION_OPS.has(op) ? undefined : controller.observe?.[op];
@@ -464,6 +513,7 @@ export async function publishAutomationEndpoint(
 
 	const liveConnections = new Set<IpcConnection>();
 	const dedupe = new RequestDedupe();
+	const clients = new ClientRegistry();
 	const server = await IpcServer.listen(
 		endpoint,
 		{ framing: "lines", maxFrameBytes: MAX_REQUEST_BYTES },
@@ -498,7 +548,7 @@ export async function publishAutomationEndpoint(
 						respond(fail("authentication_failed", "Authentication failed"));
 						return;
 					}
-					handleAutomationRequest(controller, record, dedupe).then(respond, (error: unknown) =>
+					handleAutomationRequest(controller, record, dedupe, clients).then(respond, (error: unknown) =>
 						respond(fail("unavailable", error instanceof Error ? error.message : String(error))),
 					);
 				},

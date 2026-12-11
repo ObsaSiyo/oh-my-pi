@@ -34,6 +34,10 @@ export interface BotRecord {
 	workflowId?: string;
 	/** Current session; updated on /new. */
 	sessionFile?: string;
+	/** Skills the bot must read (`skill://<name>`) before working; the panel warns while one is unread. */
+	skills?: string[];
+	/** Spec files (paths) the bot works on, shown in the panel with their status and cards. */
+	specs?: string[];
 	/** Absent on records that predate it: `full`. */
 	autonomy?: BotAutonomy;
 	state: BotState;

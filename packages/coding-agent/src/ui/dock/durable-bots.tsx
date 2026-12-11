@@ -67,24 +67,39 @@ export function durableBotRowText(row: BotPanelRow, now: number): DurableBotRowT
 	const meta: string[] = [];
 	if (row.state === "running" && row.runStartedAt !== undefined)
 		meta.push(formatDuration(Math.max(0, now - row.runStartedAt)));
-	if (row.runUsage) meta.push(`${formatNumber(row.runUsage.total)} tok ${formatCost(row.runUsage.cost)}`);
+	// Dollars per hour of the run so far, once it has run a minute.
+	const elapsed = row.state === "running" && row.runStartedAt !== undefined ? now - row.runStartedAt : 0;
+	const perHour = row.runUsage && elapsed >= 60_000 ? (row.runUsage.cost * 3_600_000) / elapsed : undefined;
+	if (row.runUsage)
+		meta.push(
+			`${formatCost(row.runUsage.cost)}${perHour !== undefined ? ` ($${perHour.toFixed(perHour < 10 ? 2 : 0)}/hr)` : ""}`,
+		);
 	// No run-start total: the live session total, labelled so it never reads as the run's.
 	else if (row.sessionUsage)
 		meta.push(`${formatNumber(row.sessionUsage.total)} tok ${formatCost(row.sessionUsage.cost)} session`);
-	if (row.budget) meta.push(formatBudgetPair(row.budget.spent, row.budget.ceiling));
-	else if (row.totals.runs > 0 || row.totals.cost > 0) meta.push(`${formatCost(row.totals.cost)} total`);
-	if (row.todos && row.todos.total > 0) {
-		// The panel lags real progress: fewer todos done than cards ticked.
-		const lag = row.cards && row.todos.done < row.cards.done ? "⚠ " : "";
-		meta.push(`${lag}${row.todos.done}/${row.todos.total} todos`);
-	}
+	if (row.budget) {
+		meta.push(formatBudgetPair(row.budget.spent, row.budget.ceiling));
+		const left = row.budget.ceiling - row.budget.spent;
+		if (perHour && perHour > 0 && left > 0)
+			meta.push(`budget out in ${formatDuration((left / perHour) * 3_600_000)}`);
+	} else if (row.totals.runs > 0 || row.totals.cost > 0) meta.push(`${formatCost(row.totals.cost)} total`);
 	if (row.cards) meta.push(`cards ${row.cards.done}/${row.cards.total}`);
 	if (row.commits !== undefined && (row.cards || row.commits > 0)) meta.push(plural(row.commits, "commit"));
-	if (row.subagents) meta.push(plural(row.subagents, "subagent"));
-	if (row.pendingApprovals > 0) meta.push(plural(row.pendingApprovals, "pending approval"));
-	if (row.nextWakeAt !== undefined && row.state !== "running")
+	if (row.todos && row.todos.total > 0) {
+		// The panel lags real progress: fewer todos done than cards ticked.
+		const lag =
+			(row.cards && row.todos.done < row.cards.done) || ((row.commits ?? 0) > 0 && row.todos.done === 0) ? "⚠ " : "";
+		meta.push(`${lag}todos ${row.todos.done}/${row.todos.total}`);
+	}
+	if (row.subagents && !row.lines?.some(l => l.kind === "subagent")) meta.push(plural(row.subagents, "subagent"));
+	if (row.pendingApprovals > 0 && !row.lines?.some(l => l.kind === "approvals"))
+		meta.push(plural(row.pendingApprovals, "pending approval"));
+	if (row.nextWakeAt !== undefined && row.state !== "running" && !row.lines?.some(l => l.kind === "wake"))
 		meta.push(row.nextWakeAt > now ? `wakes in ${formatDuration(row.nextWakeAt - now)}` : "wake due");
 	const activity = row.activity?.trim() ? durableBotLine(row.activity.trim()) : undefined;
+	// An idle bot's last run reads on its row; a running one's activity is its first sub-line.
+	if (activity && row.state !== "running" && row.runStartedAt === undefined)
+		return { state, meta: [...meta, activity] };
 	return { state, meta, ...(activity ? { activity } : {}) };
 }
 

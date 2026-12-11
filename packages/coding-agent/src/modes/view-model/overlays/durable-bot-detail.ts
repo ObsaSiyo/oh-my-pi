@@ -93,7 +93,14 @@ export function durableBotDetailText(theme: Theme, detail: BotDetail, now: numbe
 			`${durableBotLine(row.id)}${sep}${row.totals.runs} runs${sep}${formatNumber(row.totals.total)} tok${sep}${formatCost(row.totals.cost)} total${row.inclSubagents ? `${sep}incl. subagents` : ""}`,
 		),
 	];
-	if (text.activity) lines.push(heading("Activity"), text.activity);
+	if (row.lines && row.lines.length > 0) {
+		// Every sub-line, unfolded, in the row's section order.
+		lines.push(heading("Overview"));
+		for (const sub of row.lines) {
+			const body = durableBotLine(sub.text);
+			lines.push(`${sub.depth === 1 ? "  " : ""}${sub.warn ? theme.fg("warning", body) : body}`);
+		}
+	} else if (text.activity) lines.push(heading("Activity"), text.activity);
 	if (detail.todos.length > 0) {
 		lines.push(heading("Todos"));
 		for (const todo of detail.todos) {
