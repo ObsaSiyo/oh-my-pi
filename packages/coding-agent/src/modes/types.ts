@@ -1207,6 +1207,8 @@ export interface InteractiveModeContext {
 	): Promise<boolean>;
 	/** True while `/guided-goal` is interviewing the user and no goal record exists yet. */
 	isGuidedGoalInterviewActive(): boolean;
+	/** `/budget create|raise|close|show` on the session's workflow budget. */
+	handleBudgetCommand(args: string): Promise<void>;
 	handleLoopCommand(args?: string): Promise<string | undefined>;
 	setLoopPrompt(prompt: string): void;
 	armLoopAutoSubmit(): void;

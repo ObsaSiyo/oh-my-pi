@@ -393,6 +393,16 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		},
 	},
 	{
+		name: "budget",
+		description: "Create, raise, close or show the workflow budget (create and raise ask for approval)",
+		inlineHint: "create <ceiling> [usd|tokens] | raise <ceiling> | close | show",
+		allowArgs: true,
+		handleTui: async (command, runtime) => {
+			clearSubmittedText(runtime);
+			await runtime.ctx.handleBudgetCommand(command.args);
+		},
+	},
+	{
 		name: "queue",
 		icon: "inbox",
 		description: "Queue a message for after the agent yields",

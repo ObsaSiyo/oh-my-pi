@@ -109,6 +109,8 @@ These need `--session` and do not ask for confirmation, because they only stop w
 
 `trace-capture --capture start` writes to an owner-only file (`~/.omp/run/automation-journal/<session>.trace.jsonl`): request summaries and response headers, plus every request payload as sent (the full prompt and history) and every streamed response frame. This covers the session and its subagents, including subagents running on worker threads (their bodies are forwarded to the main thread only while a capture runs). Each body record is redacted and cut to 64 KiB, with `truncated` and its full `length`. Starting a capture asks for confirmation, because the file holds your conversation; `--capture stop` does not. A capture ends at its size cap (8 MiB by default, at most 32 MiB) with reason `size_limit`.
 
+The endpoint ops `budget_show` and `budget_raise` read and raise the workflow budget envelope linked to the session (`/budget` at the host). `budget_show` is a read. `budget_raise` (`sessionId`, `ceiling`, optional `workflowId`) always shows a confirmation dialog at the host and is recorded in `approvals`; the endpoint never raises a budget on its own.
+
 ### Safe retries
 
 Pass `--request-id <key>` with any change. If the same key arrives again within 10 minutes, the host replays the first answer instead of acting again, so retrying after a timeout never queues a prompt twice.

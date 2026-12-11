@@ -34,6 +34,7 @@ export class ApprovalRegistry {
 	readonly #now: () => number;
 	readonly #pending = new Map<string, ApprovalRecord>();
 	#resolved: ApprovalRecord[] = [];
+	readonly #consumed = new Set<string>();
 	#seq = 0;
 
 	constructor(journal: ObservationJournal, now: () => number = Date.now) {
@@ -87,6 +88,23 @@ export class ApprovalRegistry {
 
 	list(): ApprovalRecord[] {
 		return [...this.#pending.values(), ...this.#resolved].map(record => ({ ...record }));
+	}
+
+	/**
+	 * Spend an approval as proof for one decision: true only when `approvalId` resolved `approved`
+	 * for `kind` and was not spent before.
+	 */
+	consume(approvalId: string, kind: string): boolean {
+		if (this.#consumed.has(approvalId)) return false;
+		const record = this.#resolved.find(r => r.approvalId === approvalId);
+		if (!record || record.kind !== kind || record.state !== "approved") return false;
+		this.#consumed.add(approvalId);
+		return true;
+	}
+
+	/** Id of the newest approved record of `kind`, if any. */
+	lastApproved(kind: string): string | undefined {
+		return this.#resolved.findLast(r => r.kind === kind && r.state === "approved")?.approvalId;
 	}
 
 	pending(): ApprovalRecord[] {

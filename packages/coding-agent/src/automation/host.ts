@@ -22,6 +22,7 @@ import {
 import { ObservationJournal, type ObservationJournalOptions } from "./observation";
 import type { ApprovalOutcome, InterruptOutcome, ObservationContext, ObservationModule } from "./observe-context";
 import { ApprovalRegistry, createControlObservation, type DialogOutcome } from "./observe-control";
+import { createBudgetObservation } from "./observe-budget";
 import { createJobsTodosObservation } from "./observe-jobs-todos";
 import { createRunsObservation } from "./observe-runs";
 import { createSubagentsObservation } from "./observe-subagents";
@@ -100,6 +101,7 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 		createJobsTodosObservation(observationContext),
 		createControlObservation(observationContext, approvals),
 		createTraceLogsObservation(observationContext),
+		createBudgetObservation(observationContext, approvals),
 	];
 	const observe: Record<string, ObservationOpSpec> = {};
 	for (const module of modules) {

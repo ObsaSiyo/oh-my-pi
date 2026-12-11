@@ -155,6 +155,8 @@ export type AutomationRequest =
 	| { op: "goal_pause"; sessionId: string }
 	| { op: "goal_resume"; sessionId: string }
 	| { op: "goal_clear"; sessionId: string }
+	| { op: "budget_show"; workflowId?: string }
+	| { op: "budget_raise"; sessionId: string; ceiling: number; workflowId?: string }
 	| ({ op: string } & Record<string, unknown>);
 
 const SESSION_OPS = new Set([
@@ -178,6 +180,7 @@ const APPROVAL_OPS = new Set([
 	"goal_set",
 	"goal_resume",
 	"trace_capture",
+	"budget_raise",
 ]);
 
 /** A repeated `requestId` within this window replays the first answer instead of acting again. */

@@ -129,7 +129,9 @@ import { type AiuTotals, sessionAiu } from "../session/aiu-billing";
 import { formatScheduledStatus, scheduledStatusRefreshMs } from "../session/scheduled-prompts";
 import { type AutomationHost, startAutomationHost } from "../automation/host";
 import type { DialogKind as HookDialogKind, DialogState as HookDialogState } from "../extensibility/hook-events";
-import type { DialogOutcome } from "../automation/observe-control";
+import { ApprovalRegistry, type DialogOutcome } from "../automation/observe-control";
+import { ObservationJournal } from "../automation/observation";
+import { runBudgetCommand } from "../budget/budget-command";
 import { cfgAutomationLocalEndpoint } from "../automation/settings";
 import type { TranscriptEntryLike } from "../session/transcript/transcript-entry";
 import type { BashExecutionMessage, PythonExecutionMessage } from "../session/transcript/messages";
@@ -3154,6 +3156,27 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#cancelLoopAutoSubmit();
 		this.#abortLoopCondition();
 		this.#syncLoopModeStatus();
+	}
+
+	/** Approvals for `/budget` when no automation endpoint runs (which has its own registry). */
+	#budgetApprovals: ApprovalRegistry | undefined;
+
+	handleBudgetCommand(args: string): Promise<void> {
+		const approvals =
+			this.#automationHost?.approvals ??
+			(this.#budgetApprovals ??= new ApprovalRegistry(
+				new ObservationJournal(this.sessionManager.getSessionId(), { dir: null }),
+			));
+		return runBudgetCommand(
+			{
+				approvals,
+				sessionManager: this.sessionManager,
+				confirm: (title, message, signal) => this.#extensionUiController.showHookConfirm(title, message, { signal }),
+				showStatus: message => this.showStatus(message),
+				showError: message => this.showError(message),
+			},
+			args,
+		);
 	}
 
 	async handleLoopCommand(args = ""): Promise<string | undefined> {
