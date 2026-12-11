@@ -3044,6 +3044,14 @@ export class InteractiveMode implements InteractiveModeContext {
 		// The gate awaited a child process: a turn or /vibe may have started meanwhile.
 		if (this.#isLoopIterationBlocked()) return defer();
 		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage);
+		// Budget admission: a refused replay is dropped and reported, and the loop stops (never completes).
+		const limit = this.loopLimit;
+		const refusal = await this.session.refuseAutomatedTurn(prompt, "Loop replay", {
+			turnsRemaining: limit?.kind === "iterations" ? limit.remaining : undefined,
+			deadlineAt: limit?.kind === "duration" ? limit.deadlineMs : undefined,
+		});
+		if (!this.loopModeEnabled || this.loopPrompt !== prompt) return;
+		if (refusal) return this.disableLoopMode(`Loop stopped, not completed: ${refusal.reason}`);
 
 		if (!consumeLoopLimitIteration(this.loopLimit)) {
 			this.disableLoopMode("Loop limit reached. Loop mode disabled.");

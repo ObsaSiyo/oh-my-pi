@@ -81,3 +81,38 @@ describe("RPC loop_start with a while/until condition", () => {
 		expect(notices).toEqual([]);
 	}, 30_000);
 });
+
+describe("RPC loop replay budget admission", () => {
+	test("a refused replay stops the loop without counting an iteration or completing", async () => {
+		const directory = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rpc-loop-admission-"));
+		const client = new RpcClient({
+			command: [process.execPath, path.join(import.meta.dir, "fixtures", "loop-rpc-agent.ts")],
+			cwd: directory,
+			env: { PI_CODING_AGENT_DIR: directory, PI_NO_TITLE: "1", LOOP_RPC_MAX_TIME_PASSED: "1" },
+		});
+		let turns = 0;
+		const notices: Notice[] = [];
+		client.onSessionEvent(event => {
+			if (event.type === "agent_end") turns++;
+			if (event.type === "notice") notices.push(event);
+		});
+		try {
+			await client.start();
+			// The first iteration is the operator's own prompt; only the automated replay is admitted.
+			await client.loopStart("work", { iterations: 5 });
+			await until(() => notices.length > 0, "the loop notice");
+			expect(notices).toEqual([
+				expect.objectContaining({
+					level: "error",
+					source: "loop",
+					message: expect.stringContaining("Loop stopped, not completed: max-time:"),
+				}),
+			]);
+			expect(turns).toBe(1);
+			expect(await client.loopStatus()).toEqual({ active: false });
+		} finally {
+			await client.stop();
+			await removeWithRetries(directory);
+		}
+	}, 30_000);
+});

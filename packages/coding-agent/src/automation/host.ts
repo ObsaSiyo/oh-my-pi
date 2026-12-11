@@ -7,6 +7,7 @@
  * Every decision is recorded in approvals. Mode-specific controls (loop, goal) and the way a
  * prompt is sent come from the host.
  */
+import { type AdmissionRefusal, evaluateAdmission, reportAdmissionRefusal } from "../budget/admission";
 import type { AgentSession } from "../session/agent-session";
 import { resolveScheduleWhen } from "../session/scheduled-prompts";
 import {
@@ -64,10 +65,22 @@ export interface AutomationHostAdapter {
 /** Helpers the host's own controls use. */
 export interface AutomationHostKit {
 	/** Ask (policy first, then the host) and record the outcome; one confirmation at a time. */
-	approve(kind: string, title: string, message: string, sessionId: string): Promise<ApprovalOutcome>;
-	refusal(outcome: Exclude<ApprovalOutcome, "ok">): { ok: false; error: AutomationErrorCode; message: string };
+	approve(kind: string, title: string, message: string, sessionId: string): Promise<HostApprovalOutcome>;
+	refusal(outcome: Exclude<HostApprovalOutcome, "ok">): { ok: false; error: AutomationErrorCode; message: string };
 	status(): AutomationStatus;
 }
+
+/** An approval outcome, or the budget refusal that kept the dialog from opening. */
+export type HostApprovalOutcome = ApprovalOutcome | AdmissionRefusal;
+
+/** Ops that start future model turns; each passes budget admission before its dialog. */
+const TURN_STARTING_OPS: Record<string, true> = {
+	queue_prompt: true,
+	loop_start: true,
+	schedule_add: true,
+	goal_set: true,
+	goal_resume: true,
+};
 
 export interface AutomationHost {
 	readonly approvals: ApprovalRegistry;
@@ -170,28 +183,52 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 			approvalPending = false;
 		}
 	};
-	const refusal = (outcome: Exclude<ApprovalOutcome, "ok">) =>
-		outcome === "busy"
-			? ({ ok: false, error: "busy", message: "Another automation request is awaiting confirmation" } as const)
-			: outcome === "stale"
-				? ({
-						ok: false,
-						error: "stale_session",
-						message: "The session changed while awaiting confirmation",
-					} as const)
-				: ({ ok: false, error: "denied", message: "Declined at the host terminal" } as const);
+	// Ops that start future model turns pass budget admission before any dialog opens.
+	const admitThenApprove = async (
+		kind: string,
+		title: string,
+		message: string,
+		sessionId: string,
+	): Promise<HostApprovalOutcome> => {
+		if (TURN_STARTING_OPS[kind]) {
+			const session = adapter.session();
+			const goal =
+				kind === "goal_set" ? null : kind === "goal_resume" ? session.getGoalModeState()?.goal : undefined;
+			const context = session.admissionContext({ goal });
+			const admission = await evaluateAdmission(context);
+			if (!admission.ok) {
+				reportAdmissionRefusal(admission, context.workflowId);
+				return admission;
+			}
+		}
+		return approve(kind, title, message, sessionId);
+	};
+	const refusal = (
+		outcome: Exclude<HostApprovalOutcome, "ok">,
+	): { ok: false; error: AutomationErrorCode; message: string } =>
+		typeof outcome === "object"
+			? ({ ok: false, error: "budget_exhausted", message: outcome.reason } as const)
+			: outcome === "busy"
+				? ({ ok: false, error: "busy", message: "Another automation request is awaiting confirmation" } as const)
+				: outcome === "stale"
+					? ({
+							ok: false,
+							error: "stale_session",
+							message: "The session changed while awaiting confirmation",
+						} as const)
+					: ({ ok: false, error: "denied", message: "Declined at the host terminal" } as const);
 	const controller: AutomationHostController = {
 		sessionId: () => adapter.sessionId(),
 		status,
 		observe,
-		...adapter.controls({ approve, refusal, status }),
+		...adapter.controls({ approve: admitThenApprove, refusal, status }),
 		addSchedule: async (prompt, when) => {
 			const session = adapter.session();
 			const resolved = await resolveScheduleWhen(when, Date.now(), () =>
 				session.resolveRateLimitResetAt(AbortSignal.timeout(5_000)),
 			);
 			if ("message" in resolved) return { ok: false, error: "invalid_argument", message: resolved.message };
-			const outcome = await approve(
+			const outcome = await admitThenApprove(
 				"schedule_add",
 				"Automation: schedule prompt?",
 				`Send this prompt at ${new Date(resolved.dueAt).toLocaleString()}:\n\n${prompt}`,
@@ -204,7 +241,7 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 		},
 		cancelSchedule: id => adapter.session().scheduledPrompts.cancel(id),
 		queuePrompt: async prompt => {
-			const outcome = await approve(
+			const outcome = await admitThenApprove(
 				"queue_prompt",
 				"Automation: send prompt?",
 				`Send this prompt:\n\n${prompt}`,

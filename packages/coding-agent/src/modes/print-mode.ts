@@ -180,6 +180,7 @@ class SerialStdout {
  * returns the process exit code for the completed turn.
  */
 export async function runPrintMode(session: AgentSession, options: PrintModeOptions): Promise<number> {
+	session.setMaxTimeDeadline(options.deadline);
 	const stdout = new SerialStdout();
 	// A signal (SIGINT/SIGTERM/SIGHUP) landing mid-turn drives the exit code
 	// through postmortem (130/143/129). Record the reason so the aborted-response

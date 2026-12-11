@@ -68,7 +68,7 @@ describe("InteractiveMode loop auto-submit", () => {
 	/** Fires the loop timer and drains the follow-up microtasks. */
 	async function tick(ms = 800): Promise<void> {
 		vi.advanceTimersByTime(ms);
-		for (let i = 0; i < 3; i++) await Promise.resolve();
+		for (let i = 0; i < 10; i++) await Promise.resolve();
 	}
 
 	function stubCondition(verdict: LoopConditionVerdict, command = "test -f GO") {

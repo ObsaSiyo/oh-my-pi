@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AutomationHost } from "../src/automation/host";
+import type { AdmissionContext } from "../src/budget/admission";
 import type { AutomationRequestResult } from "../src/extensibility/extensions/types";
 import { startRpcAutomationHost } from "../src/modes/rpc/rpc-automation";
 import type { RpcGoalCommand } from "../src/modes/rpc/rpc-goal";
@@ -20,7 +21,11 @@ afterEach(() => {
 });
 
 /** An RPC host with the endpoint on; `decision` is what an `automation_request` handler returns, if any. */
-async function setup(decision?: AutomationRequestResult["decision"], goalState?: unknown) {
+async function setup(
+	decision?: AutomationRequestResult["decision"],
+	goalState?: unknown,
+	admission: AdmissionContext = {},
+) {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-rpc-automation-"));
 	const scheduled: { id: number; text: string; dueAt: number }[] = [];
 	const requests: { op: string; sessionId: string }[] = [];
@@ -29,6 +34,7 @@ async function setup(decision?: AutomationRequestResult["decision"], goalState?:
 		subscribe: () => () => {},
 		isStreaming: false,
 		getGoalModeState: () => goalState,
+		admissionContext: () => admission,
 		getTodoPhases: () => [],
 		getQueuedMessages: () => ({ steering: [], followUp: [] }),
 		getContextUsage: () => undefined,
@@ -173,5 +179,24 @@ describe("parseRpcLoopCondition", () => {
 		expect(parseRpcLoopCondition(undefined, "bun test")).toEqual({ command: "bun test", until: true });
 		expect(typeof parseRpcLoopCondition("a", "b")).toBe("string");
 		expect(typeof parseRpcLoopCondition(" ", undefined)).toBe("string");
+	});
+});
+
+describe("RPC automation budget admission", () => {
+	it("refuses turn-starting ops with budget_exhausted before any approval opens", async () => {
+		const capped = { check: () => ({ spent: 2, cap: 1, message: "Cost cap reached" }) };
+		const { host, scheduled, frames, requests, loopStarts } = await setup(undefined, undefined, { costGate: capped });
+		const queued = await host.controller.queuePrompt("hello");
+		const scheduledResult = await host.controller.addSchedule("hello", "5m");
+		const loop = await host.controller.startLoop("fix it", { kind: "iterations", iterations: 3 }, undefined);
+		for (const result of [queued, scheduledResult, loop]) {
+			expect(result).toMatchObject({ ok: false, error: "budget_exhausted" });
+			expect((result as { message: string }).message).toStartWith("session.maxCost:");
+		}
+		expect(frames).toEqual([]);
+		expect(requests).toEqual([]);
+		expect(host.approvals.list()).toEqual([]);
+		expect(scheduled).toEqual([]);
+		expect(loopStarts).toEqual([]);
 	});
 });

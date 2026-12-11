@@ -40,4 +40,6 @@ session.agent.streamFn = (model, context, options) => {
 	mock.push({ content: ["pong"] });
 	return mock.stream(model, context, options);
 };
+// LOOP_RPC_MAX_TIME_PASSED: the `--max-time` deadline has passed, so automated replays fail admission.
+if (process.env.LOOP_RPC_MAX_TIME_PASSED) session.setMaxTimeDeadline(0);
 await runRpcMode(session);

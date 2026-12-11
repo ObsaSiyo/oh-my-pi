@@ -2598,6 +2598,22 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// The condition awaited a child process: another turn may have started meanwhile.
 			if (session.isStreaming) return;
 		}
+		// Budget admission: a refused replay is dropped and reported, and the loop stops (never completes).
+		const refusal = await session.refuseAutomatedTurn(loop.prompt, "Loop replay", {
+			turnsRemaining: loop.limit.kind === "iterations" ? loop.limit.remaining : undefined,
+			deadlineAt: loop.limit.kind === "duration" ? loop.limit.deadlineMs : undefined,
+		});
+		if (rpcLoop !== loop || shutdownState.requested) return;
+		if (refusal) {
+			rpcLoop = undefined;
+			output({
+				type: "notice",
+				level: "error",
+				message: `Loop stopped, not completed: ${refusal.reason}`,
+				source: "loop",
+			});
+			return;
+		}
 		if (!consumeLoopLimitIteration(loop.limit)) {
 			rpcLoop = undefined;
 			return;

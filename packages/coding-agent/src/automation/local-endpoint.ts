@@ -76,7 +76,8 @@ export type AutomationErrorCode =
 	| "loop_active"
 	| "denied"
 	| "not_found"
-	| "unavailable";
+	| "unavailable"
+	| "budget_exhausted";
 
 export type AutomationResult<T> = { ok: true; value: T } | { ok: false; error: AutomationErrorCode; message: string };
 

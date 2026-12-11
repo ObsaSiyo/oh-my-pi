@@ -152,6 +152,12 @@ import {
 	type JobNotify,
 	type NotifyBatch,
 } from "../async";
+import {
+	type AdmissionContext,
+	type AdmissionRefusal,
+	evaluateAdmission,
+	reportAdmissionRefusal,
+} from "../budget/admission";
 import { WorkflowGate } from "../budget/workflow-gate";
 import { planParallel } from "../auto-parallel/planner";
 import { classifyAutoPrewalk } from "../auto-prewalk/classifier";
@@ -234,6 +240,7 @@ import { expandSlashCommand, type FileSlashCommand, loadSlashCommands } from "..
 import { normalizeToolEventInput, resolveToolEventInput } from "../extensibility/tool-event-input";
 import { GoalRuntime } from "../goals/runtime";
 import type { GoalModeState, GoalTokenUsage } from "../goals/state";
+import type { Goal } from "../tools/details/goal";
 import type { HindsightSessionState } from "../hindsight/state";
 import {
 	InternalUrlRouter,
@@ -1472,6 +1479,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/** Host hook invoked when a typed user prompt is dropped before dispatch;
 	 *  see {@link setPromptDropped}. */
 	#promptDropped: ((prompt: DroppedPrompt) => void) | undefined;
+	/** `--max-time` deadline (epoch ms); see {@link setMaxTimeDeadline}. */
+	#maxTimeDeadline: number | undefined;
 	#titleGenerationAbortController = new AbortController();
 	#toolChoiceQueue = new ToolChoiceQueue();
 
@@ -4983,12 +4992,66 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/**
+	 * Budget admission inputs for new work this session would start. `goal`: the goal it continues
+	 * (default: the active goal); `null` when it starts none (a new goal brings its own budget).
+	 */
+	admissionContext(options?: { goal?: Goal | null; turnsRemaining?: number; deadlineAt?: number }): AdmissionContext {
+		const model = this.model;
+		const identity = model
+			? sessionActiveAccount(this.#modelRegistry.authStorage, model.provider, this.sessionId)
+			: undefined;
+		const active = this.#goalModeState?.enabled ? this.#goalModeState.goal : undefined;
+		return {
+			quota: model
+				? {
+						provider: model.provider,
+						modelId: model.id,
+						reports: this.#usageReports,
+						matches: identity ? (report, limit) => limitMatchesActiveAccount(report, limit, identity) : undefined,
+					}
+				: undefined,
+			costGate: this.#costGate,
+			workflowId: this.sessionManager.getWorkflowId(),
+			goal: options?.goal === undefined ? active : (options.goal ?? undefined),
+			turnsRemaining: options?.turnsRemaining,
+			deadlineAt:
+				options?.deadlineAt === undefined || this.#maxTimeDeadline === undefined
+					? (options?.deadlineAt ?? this.#maxTimeDeadline)
+					: Math.min(options.deadlineAt, this.#maxTimeDeadline),
+		};
+	}
+
+	/** The `--max-time` deadline (epoch ms) the max-time admission gate enforces. */
+	setMaxTimeDeadline(deadline: number | undefined): void {
+		this.#maxTimeDeadline = deadline;
+	}
+
+	/**
+	 * Admission for an automated turn (a due scheduled prompt, a loop replay). A refusal is reported
+	 * (`budget_refused`) and the prompt handed back through {@link setPromptDropped}; it is never
+	 * retried. Returns the refusal, or `undefined` to send.
+	 */
+	async refuseAutomatedTurn(
+		text: string,
+		label: string,
+		options?: { turnsRemaining?: number; deadlineAt?: number },
+	): Promise<AdmissionRefusal | undefined> {
+		const context = this.admissionContext(options);
+		const admission = await evaluateAdmission(context);
+		if (admission.ok) return undefined;
+		reportAdmissionRefusal(admission, context.workflowId);
+		this.#promptDropped?.({ text, reason: `${label} was not sent: ${admission.reason}` });
+		return admission;
+	}
+
+	/**
 	 * Send a due scheduled prompt as the user's turn, queued behind a running one. A prompt the
 	 * session refuses before taking it goes back to the host like any dropped prompt.
 	 */
 	async #deliverScheduledPrompt(scheduled: ScheduledPrompt): Promise<ScheduledPromptDelivery> {
 		if (this.#isDisposed) return "busy";
 		if (this.isCompacting) return "busy";
+		if (await this.refuseAutomatedTurn(scheduled.text, `Scheduled prompt #${scheduled.id}`)) return "refused";
 		const admitted = Promise.withResolvers<void>();
 		let taken = false;
 		const run = this.prompt(scheduled.text, {
