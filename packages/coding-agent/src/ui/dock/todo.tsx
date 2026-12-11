@@ -54,15 +54,20 @@ export class TodoHudModel {
 		this.hidden() ? undefined : todoWindow(this.phases(), this.expanded(), this.descriptions()),
 	);
 
+	/** The last todo write was refused: the panel shows the last accepted update, not the attempted one. */
+	readonly writeFailed = signal(false);
+
 	/**
-	 * What stands in for a dismissed plan: the closed count and the reveal command.
-	 * Display only; the canonical tasks are untouched. Undefined unless hidden with tasks.
+	 * The status-row line for a plan the HUD does not draw: a failed-write notice (scope plus the
+	 * last accepted state), or for a dismissed plan the closed count and reveal command. Display
+	 * only; canonical tasks are untouched. Undefined when there is nothing to say.
 	 */
 	readonly hiddenSummary: Accessor<string | undefined> = computed(() => {
+		if (this.writeFailed()) return "TODO (session) last write failed · showing last accepted update";
 		if (!this.hidden()) return undefined;
 		const tasks = this.phases().flatMap(phase => phase.tasks);
 		if (tasks.length === 0) return undefined;
-		return `TODO ${tasks.filter(isClosedTodo).length}/${tasks.length} done · /todo expand`;
+		return `TODO (session) ${tasks.filter(isClosedTodo).length}/${tasks.length} done · /todo expand`;
 	});
 }
 

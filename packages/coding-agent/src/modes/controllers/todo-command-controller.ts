@@ -13,6 +13,7 @@ import {
 	titleCaseSentence,
 	titleCaseWords,
 	tokenize,
+	todoScopeLabel,
 } from "../../slash-commands/helpers/todo";
 import { copyToClipboard } from "../../utils/clipboard";
 import { getEditorCommand, openInEditor } from "../../utils/external-editor";
@@ -121,11 +122,12 @@ export class TodoCommandController {
 
 	#showCurrent(): void {
 		const phases = this.#currentPhases();
-		if (phases.length === 0) {
-			this.ctx.showStatus("No todos. Use /todo append <task> to start one.");
-			return;
-		}
-		this.ctx.showStatus(phasesToMarkdown(phases).trimEnd());
+		const scope = todoScopeLabel(this.ctx.settings);
+		this.ctx.showStatus(
+			phases.length === 0
+				? `${scope}\nNo todos. Use /todo append <task> to start one.`
+				: `${scope}\n${phasesToMarkdown(phases).trimEnd()}`,
+		);
 	}
 
 	#copyMarkdown(): void {

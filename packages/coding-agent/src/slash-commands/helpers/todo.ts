@@ -1,5 +1,7 @@
 import { errorMessage } from "@oh-my-pi/pi-utils";
+import type { Settings } from "../../config/settings";
 import type { TodoItem, TodoPhase } from "../../tools/details/todo";
+import { cfgTodoBackend, NATIVE_TODO_BACKEND } from "../../tools/settings";
 import {
 	applyOpsToPhases,
 	getLatestTodoPhasesFromEntries,
@@ -207,8 +209,9 @@ async function handleTodoMutationCommand(
 async function dispatchTodo(trimmed: string, runtime: SlashCommandRuntime): Promise<SlashCommandResult> {
 	if (!trimmed) {
 		const phases = currentPhases(runtime);
+		const scope = todoScopeLabel(runtime.settings);
 		await runtime.output(
-			phases.length === 0 ? "No todos. Use /todo append <task> to start one." : phasesToMarkdown(phases).trimEnd(),
+			`${scope}\n${phases.length === 0 ? "No todos. Use /todo append <task> to start one." : phasesToMarkdown(phases).trimEnd()}`,
 		);
 		return;
 	}
@@ -255,4 +258,12 @@ export async function handleTodoAcp(
 	runtime: SlashCommandRuntime,
 ): Promise<SlashCommandResult> {
 	return (await dispatchTodo(command.args.trim(), runtime)) ?? commandConsumed();
+}
+
+/** The scope line a todo view leads with: the session branch, plus the mirror backend when one is selected. */
+export function todoScopeLabel(settings: Settings): string {
+	const backend = cfgTodoBackend.get(settings);
+	return backend === NATIVE_TODO_BACKEND
+		? "Scope: session branch (native backend)"
+		: `Scope: session branch (native), mirrored to extension backend "${backend}"`;
 }

@@ -491,9 +491,21 @@ describe("status row", () => {
 				],
 			},
 		]);
-		expect(todo.hiddenSummary()).toBe("TODO 2/2 done · /todo expand");
-		expect(paint(() => <StatusHud model={status} />).rows.join("\n")).toContain("TODO 2/2 done · /todo expand");
+		expect(todo.hiddenSummary()).toBe("TODO (session) 2/2 done · /todo expand");
+		expect(paint(() => <StatusHud model={status} />).rows.join("\n")).toContain("TODO (session) 2/2 done");
 		todo.hidden.set(false);
+		expect(todo.hiddenSummary()).toBeUndefined();
+	});
+
+	test("a failed todo write is labelled with its scope and last accepted state, never as accepted", () => {
+		const todo = new TodoHudModel();
+		const status = new StatusHudModel(todo);
+		todo.phases.set([{ name: "Plan", tasks: [{ content: "A", status: "pending" }] }]);
+		expect(todo.hiddenSummary()).toBeUndefined();
+		todo.writeFailed.set(true);
+		expect(todo.hiddenSummary()).toBe("TODO (session) last write failed · showing last accepted update");
+		expect(paint(() => <StatusHud model={status} />).rows.join("\n")).toContain("last write failed");
+		todo.writeFailed.set(false);
 		expect(todo.hiddenSummary()).toBeUndefined();
 	});
 
