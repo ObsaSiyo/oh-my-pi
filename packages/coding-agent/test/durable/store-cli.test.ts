@@ -171,6 +171,12 @@ describe("omp automation bot autonomy", () => {
 		expect(status("bot-owner")).toBe("active");
 	});
 
+	it("bot-set changes a bot's thinking level, which the supervisor passes to its child", async () => {
+		expect((await omp("bot-create", "think", "--role", "r", "--cwd", tmp, "--thinking", "low")).code).toBe(0);
+		expect((await omp("bot-set", "think", "--thinking", "high")).code).toBe(0);
+		expect((await openBotStore().get("think"))?.thinking).toBe("high");
+	});
+
 	it("creates and links an approved budget envelope with --budget", async () => {
 		const created = await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp, "--budget", "5", "--json");
 		expect(created.code).toBe(0);

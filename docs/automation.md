@@ -191,7 +191,7 @@ omp automation bot-rm pr-reviewer --yes
 
 Names are 1–40 characters of `a-z`, `0-9` and `-`. Roles are at most 8 KiB. Commands accept a bot's name or its id.
 
-`bot-set <name> [--autonomy full|supervised] [--role <t>] [--model <m>] [--workflow <id>]` changes those fields of an existing bot.
+`bot-set <name> [--autonomy full|supervised] [--role <t>] [--model <m>] [--thinking <level>] [--workflow <id>]` changes those fields of an existing bot.
 
 `bot-show` prints the record (state, autonomy, role, repo, model, workflow, session file) plus memory and artifact counts. A bot's state is one of `idle`, `running`, `waiting_approval`, `paused` or `failed`.
 

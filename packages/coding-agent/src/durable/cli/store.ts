@@ -130,7 +130,7 @@ export const actions: Record<string, BotAction> = {
 	},
 	"bot-set": {
 		summary:
-			"Change a bot's settings: omp automation bot-set <name> [--autonomy full|supervised] [--role text] [--model m] [--workflow id] [--skills a,b] [--spec path,path]",
+			"Change a bot's settings: omp automation bot-set <name> [--autonomy full|supervised] [--role text] [--model m] [--thinking level] [--workflow id] [--skills a,b] [--spec path,path]",
 		async run(args, flags) {
 			const bot = await resolve(args[0]);
 			if (typeof bot === "number") return bot;
@@ -143,7 +143,7 @@ export const actions: Record<string, BotAction> = {
 			if (policy !== undefined) patch.policy = policy;
 			if (str(flags, "skills") !== undefined) patch.skills = list(str(flags, "skills")) ?? [];
 			if (str(flags, "spec") !== undefined) patch.specs = list(str(flags, "spec")) ?? [];
-			for (const key of ["role", "model", "workflow"] as const) {
+			for (const key of ["role", "model", "thinking", "workflow"] as const) {
 				const value = str(flags, key);
 				if (value === undefined) continue;
 				if (key === "workflow") patch.workflowId = value;
@@ -151,7 +151,7 @@ export const actions: Record<string, BotAction> = {
 			}
 			if (Object.keys(patch).length === 0)
 				return fail(
-					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard]",
+					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--thinking level] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard]",
 					2,
 				);
 			try {
