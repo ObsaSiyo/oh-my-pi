@@ -8204,6 +8204,15 @@ export class InteractiveMode implements InteractiveModeContext {
 					sessionId,
 				);
 				if (outcome !== "ok") return refusal(outcome);
+				// Plan/vibe mode or a pause can begin while the dialog is open.
+				if (this.#goalCommandBlocked()) return goalUnavailable();
+				if (!this.goalModeEnabled && this.#getPausedGoalState()) {
+					return {
+						ok: false,
+						error: "invalid_operation",
+						message: "A goal was paused meanwhile; resume or clear it first",
+					};
+				}
 				await this.#handleGoalSetSubcommand(objective);
 				return { ok: true, value: status() };
 			},
@@ -8224,6 +8233,10 @@ export class InteractiveMode implements InteractiveModeContext {
 					sessionId,
 				);
 				if (outcome !== "ok") return refusal(outcome);
+				// The goal can complete or drop while the dialog is open: report that, not a resume.
+				if (!this.#getPausedGoalState()) {
+					return { ok: false, error: "not_found", message: "The goal is no longer paused" };
+				}
 				await this.#resumeGoalAction();
 				return { ok: true, value: status() };
 			},
