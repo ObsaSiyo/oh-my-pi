@@ -40,8 +40,10 @@ export interface ScheduledPromptsEntryData {
 
 /** What happened to a due prompt handed to the session. */
 export type ScheduledPromptDelivery =
-	/** The session took it (started a turn or queued it), or refused it and handed the text back. */
+	/** The session took it (started a turn or queued it). */
 	| "done"
+	/** The session refused it and handed the text back (a cost cap, a failed send); it is not retried. */
+	| "refused"
 	/** The session cannot take a prompt right now; try again shortly. */
 	| "busy";
 
@@ -50,6 +52,12 @@ export interface SchedulerClock {
 	/** Run `fire` after `delayMs`; the returned function cancels it. */
 	setTimer(fire: () => void, delayMs: number): () => void;
 }
+
+/** A change to one scheduled prompt, for {@link PromptScheduler.onEvent}. */
+export type ScheduledPromptEvent =
+	| { kind: "added"; prompt: ScheduledPrompt }
+	| { kind: "delivered"; prompt: ScheduledPrompt }
+	| { kind: "dropped"; prompt: ScheduledPrompt; reason: "cancelled" | "refused" };
 
 export interface PromptSchedulerHost {
 	/** Every entry of the session file, oldest first. */
@@ -101,6 +109,7 @@ export class PromptScheduler {
 	readonly #host: PromptSchedulerHost;
 	readonly #clock: SchedulerClock;
 	readonly #listeners = new Set<() => void>();
+	readonly #eventListeners = new Set<(event: ScheduledPromptEvent) => void>();
 	#prompts: ScheduledPrompt[] = [];
 	#nextId = 1;
 	#started = false;
@@ -148,6 +157,7 @@ export class PromptScheduler {
 		const prompt: ScheduledPrompt = { id: this.#nextId++, text, dueAt, createdAt: this.#clock.now() };
 		this.#prompts = [...this.#prompts, prompt].sort(bySoonest);
 		this.#persist();
+		this.#emit({ kind: "added", prompt });
 		return prompt;
 	}
 
@@ -155,8 +165,10 @@ export class PromptScheduler {
 	cancel(id: number): boolean {
 		const remaining = this.#prompts.filter(prompt => prompt.id !== id);
 		if (remaining.length === this.#prompts.length) return false;
+		const dropped = this.#prompts.filter(prompt => prompt.id === id);
 		this.#prompts = remaining;
 		this.#persist();
+		for (const prompt of dropped) this.#emit({ kind: "dropped", prompt, reason: "cancelled" });
 		return true;
 	}
 
@@ -164,8 +176,10 @@ export class PromptScheduler {
 	cancelAll(): number {
 		const count = this.#prompts.length;
 		if (count === 0) return 0;
+		const dropped = this.#prompts;
 		this.#prompts = [];
 		this.#persist();
+		for (const prompt of dropped) this.#emit({ kind: "dropped", prompt, reason: "cancelled" });
 		return count;
 	}
 
@@ -173,6 +187,16 @@ export class PromptScheduler {
 	subscribe(listener: () => void): () => void {
 		this.#listeners.add(listener);
 		return () => this.#listeners.delete(listener);
+	}
+
+	/** Called when a prompt is added, delivered or dropped; returns the unsubscribe. */
+	onEvent(listener: (event: ScheduledPromptEvent) => void): () => void {
+		this.#eventListeners.add(listener);
+		return () => this.#eventListeners.delete(listener);
+	}
+
+	#emit(event: ScheduledPromptEvent): void {
+		for (const listener of this.#eventListeners) listener(event);
 	}
 
 	#persist(): void {
@@ -211,6 +235,11 @@ export class PromptScheduler {
 					break;
 				}
 				this.#retryAt = 0;
+				this.#emit(
+					delivery === "refused"
+						? { kind: "dropped", prompt: due, reason: "refused" }
+						: { kind: "delivered", prompt: due },
+				);
 				// Cancelled while the session took it: the session already has it either way.
 				if (this.#prompts.includes(due)) {
 					this.#prompts = this.#prompts.filter(prompt => prompt !== due);

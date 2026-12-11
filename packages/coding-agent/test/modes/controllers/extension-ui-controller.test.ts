@@ -774,6 +774,25 @@ describe("ExtensionUiController hook dialogs", () => {
 		expect(h.composerFocused()).toBe(true);
 	});
 
+	it("records each extension dialog with how it closed, for automation approvals and dialog hooks", async () => {
+		const h = makeHarness();
+		const closed: string[] = [];
+		const track = h.ctx.trackDialog as Mock<InteractiveModeContext["trackDialog"]>;
+		track.mockImplementation((kind, title) => state => closed.push(`${kind}:${title}:${state}`));
+		const ui = await h.init();
+		const confirmed = ui.confirm("Deploy?", "ship it");
+		h.press("enter");
+		expect(await confirmed).toBe(true);
+		const typed = ui.input("Name?");
+		h.press("escape");
+		expect(await typed).toBeUndefined();
+		expect(track.mock.calls.map(([kind, title, message]) => [kind, title, message])).toEqual([
+			["confirm", "Deploy?", "ship it"],
+			["input", "Name?", ""],
+		]);
+		expect(closed).toEqual(["confirm:Deploy?:approved", "input:Name?:cancelled"]);
+	});
+
 	it("queues a second selector instead of clobbering the open one, skipping it if it aborts before its turn", async () => {
 		for (const abortQueuedFirst of [false, true]) {
 			const h = makeHarness();

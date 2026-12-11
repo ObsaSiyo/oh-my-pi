@@ -6,6 +6,13 @@ import { cfgSessionMaxCost, cfgSessionWarnCost } from "./settings";
 /** `notice` source of cost-gate warnings and refusals. */
 export const COST_GATE_NOTICE_SOURCE = "cost-gate";
 
+/** Spend figures of a `session.warnCost` crossing. */
+export interface CostWarningInfo {
+	readonly spentUsd: number;
+	readonly warnUsd: number;
+	readonly maxUsd?: number;
+}
+
 /** A model request the cost gate refused to send. */
 export interface CostCapRefusal {
 	/** Session-tree spend in USD when the request was refused. */
@@ -74,11 +81,11 @@ export function meterThroughGate(gate: CostGateApi, stream: AssistantMessageEven
  */
 export class CostGate implements CostGateApi {
 	readonly #settings: Settings;
-	readonly #warn: (message: string) => void;
+	readonly #warn: (message: string, info: CostWarningInfo) => void;
 	#spent: number;
 	#warned: boolean;
 
-	constructor(settings: Settings, recordedSpend: number, warn: (message: string) => void) {
+	constructor(settings: Settings, recordedSpend: number, warn: (message: string, info: CostWarningInfo) => void) {
 		this.#settings = settings;
 		this.#warn = warn;
 		this.#spent = recordedSpend;
@@ -126,6 +133,7 @@ export class CostGate implements CostGateApi {
 		this.#warned = true;
 		this.#warn(
 			`Cost warning: this session has spent ${usd(this.#spent)}, past its ${usd(warnCost)} warning threshold (--warn-cost / session.warnCost).`,
+			{ spentUsd: this.#spent, warnUsd: warnCost, maxUsd: cfgSessionMaxCost.get(this.#settings) },
 		);
 	}
 

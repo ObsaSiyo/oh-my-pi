@@ -98,6 +98,7 @@ import type { TrackSegment } from "./view-model/chrome/segment-track";
 import type { TurnUsageSummary } from "./view-model/overlays/usage-row";
 import type { LoopConditionConfig, LoopLimitRuntime } from "./view-model/status-line/loop";
 import type { ContextUsage } from "./view-model/status-line/types";
+import type { DialogKind as HookDialogKind, DialogState as HookDialogState } from "../extensibility/hook-events";
 
 export type CompactionQueuedMessage = {
 	text: string;
@@ -1212,6 +1213,11 @@ export interface InteractiveModeContext {
 	disableLoopMode(message?: string): void;
 	automationEndpointState(): { enabled: boolean; endpoint: string | undefined };
 	setAutomationEndpointEnabled(enabled: boolean, announce?: boolean): void;
+	/**
+	 * Record one extension/tool dialog while it is open (automation `approvals`,
+	 * `dialog_opened`/`dialog_closed` hooks); call the returned function with how it closed.
+	 */
+	trackDialog(kind: HookDialogKind, title: string, message: string): (state: HookDialogState) => void;
 	cancelGoalContinuation(): void;
 	disableGoalMode(message?: string): void;
 	pauseLoop(): void;

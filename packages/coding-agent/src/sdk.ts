@@ -245,7 +245,9 @@ import {
 	discoverSessionAuthStorage as discoverAuthStorage,
 } from "./session/auth-broker-config";
 import type { AuthStorage } from "./session/auth-storage";
-import { CostCapError, type CostGateApi, guardStreamFn } from "./session/cost-gate";
+import { CostCapError, type CostCapRefusal, type CostGateApi, guardStreamFn } from "./session/cost-gate";
+import type { RequestMonitor } from "./session/request-trace";
+import { cfgSessionMaxCost } from "./session/settings";
 import {
 	CREDENTIAL_DISABLED_NOTICE_SOURCE,
 	formatCredentialDisabledNotice,
@@ -1856,6 +1858,64 @@ function skillMutationFromDetails(
 		return undefined;
 	}
 	return { name, action };
+}
+
+type RequestHookRunner = Pick<ExtensionRunner, "hasHandlers" | "emit" | "emitRequestAdmission">;
+
+/**
+ * Runs `request_admission` for a main-loop request. A block becomes a {@link CostCapRefusal}
+ * (reported like a `session.maxCost` stop) and emits `cost_cap_refused` with the blocking gate.
+ */
+export async function admitRequestThroughExtensions(
+	runner: RequestHookRunner,
+	model: { provider: string; id: string },
+	spentUsd: number,
+	maxUsd: number | undefined,
+	signal?: AbortSignal,
+): Promise<CostCapRefusal | undefined> {
+	const result = await runner.emitRequestAdmission(
+		{ type: "request_admission", provider: model.provider, model: model.id, spentUsd, maxUsd },
+		signal,
+	);
+	if (!result?.block) return undefined;
+	const reason = result.reason ?? "request refused";
+	if (runner.hasHandlers("cost_cap_refused")) {
+		void runner.emit({ type: "cost_cap_refused", gate: result.gate, reason, spentUsd, maxUsd }).catch(() => {});
+	}
+	return { spent: spentUsd, cap: maxUsd ?? 0, message: `Request refused by ${result.gate}: ${reason}` };
+}
+
+/**
+ * Keeps `provider_frame` forwarding attached exactly while the event has handlers: attaches when
+ * handlers exist and `detach` is unset, detaches when they are gone. Returns the current detach.
+ */
+export function syncProviderFrameForwarding(
+	runner: Pick<ExtensionRunner, "hasHandlers" | "emit">,
+	requests: RequestMonitor,
+	detach: (() => void) | undefined,
+): (() => void) | undefined {
+	const wanted = runner.hasHandlers("provider_frame");
+	if (wanted) return detach ?? forwardProviderFrames(runner, requests);
+	detach?.();
+	return undefined;
+}
+
+/** Forwards the monitor's raw response frames as `provider_frame` events; returns the unsubscribe. */
+export function forwardProviderFrames(runner: Pick<ExtensionRunner, "emit">, requests: RequestMonitor): () => void {
+	return requests.observeBodies(body => {
+		if (body.kind !== "response_frame") return;
+		const trace = requests.live;
+		void runner
+			.emit({
+				type: "provider_frame",
+				requestId: body.traceId,
+				provider: trace?.provider ?? "",
+				model: trace?.model ?? "",
+				event: body.event,
+				data: body.data,
+			})
+			.catch(() => {});
+	});
 }
 
 /** Build a private capture runner over a detached message snapshot and provider session. */
@@ -5516,6 +5576,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const speculativeToolExecution = createSpeculativeToolExecutionConfig(settings, toolSession, extensionRunner);
 		let mainRequestProvider: string | undefined;
 
+		let detachProviderFrames: (() => void) | undefined;
 		agent = new Agent({
 			initialState: {
 				systemPrompt,
@@ -5554,59 +5615,83 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					session.reportCostCapRefusal(refusal);
 					return Promise.reject(new CostCapError(refusal));
 				}
-				if (notifyFirstChatDispatch) {
-					const cb = notifyFirstChatDispatch;
-					notifyFirstChatDispatch = undefined;
-					try {
-						cb();
-					} catch (error) {
-						logger.warn("onFirstChatDispatch hook threw", {
-							error: error instanceof Error ? error.message : String(error),
-						});
-					}
-				}
-				const externalThinking =
-					cfgExternalThinking.get(settings) &&
-					agent.state.tools.some(tool => tool.name === "think") &&
-					supportsExternalThinking(streamModel);
-				const fallbackCreditRedemption = session?.consumeActiveFallbackCreditRedemption(streamModel);
-				if (streamOptions?.promptCacheKey === undefined) session?.promoteTaskSiblingCandidate(streamModel);
-				const merged: SimpleStreamOptions = {
-					...streamOptions,
-					promptCacheKey: streamOptions?.promptCacheKey ?? session?.getPromptCacheKeyForModel(streamModel),
-					forceReasoningOff: externalThinking || streamOptions?.forceReasoningOff,
-					omitDemotedReasoning: session?.omitsDemotedReasoning(streamModel) || streamOptions?.omitDemotedReasoning,
-				};
-				// The provider calls `onPayload` as it sends, past any wait for an in-flight
-				// slot: the prompt cache entry's lifetime starts there, not here.
-				const onPayload = merged.onPayload;
-				mainRequestProvider = streamModel.provider;
-				// The transcript's connection line follows the request from here to its reply's message_end.
-				const request = session.requests.begin(streamModel);
-				const stream = primaryStreamFn(streamModel, context, {
-					...merged,
-					...request.instrument(merged),
-					...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
-					onPayload: async (payload, payloadModel, signal) => {
-						session.markPromptCacheDispatched(context);
-						const replacement = await onPayload?.(payload, payloadModel, signal);
-						// Body observers (automation trace capture) see the payload as it is actually sent.
-						request.recordPayload(replacement === undefined ? payload : replacement);
-						return replacement;
-					},
-				});
-				// A request that waited for a provider slot is checked again when it goes out.
-				if (stream instanceof Promise) {
-					stream.catch(error => {
-						if (error instanceof CostCapError) session.reportCostCapRefusal(error.refusal);
+				if (extensionRunner.hasHandlers("request_admission")) {
+					return admitRequestThroughExtensions(
+						extensionRunner,
+						streamModel,
+						currentCostGate()?.spent ?? 0,
+						cfgSessionMaxCost.get(settings),
+						streamOptions?.signal,
+					).then(blocked => {
+						if (blocked) {
+							session.reportCostCapRefusal(blocked);
+							throw new CostCapError(blocked);
+						}
+						return dispatch();
 					});
 				}
-				// Every request through this streamFn is this session's own main
-				// loop (side-channel, advisor, and maintenance requests use
-				// dedicated wrappers), so it owns the warmer. The replay omits the
-				// one-shot fallback-credit redemption.
-				session.startCacheWarming(streamModel, context, merged);
-				return stream;
+				return dispatch();
+				function dispatch() {
+					if (notifyFirstChatDispatch) {
+						const cb = notifyFirstChatDispatch;
+						notifyFirstChatDispatch = undefined;
+						try {
+							cb();
+						} catch (error) {
+							logger.warn("onFirstChatDispatch hook threw", {
+								error: error instanceof Error ? error.message : String(error),
+							});
+						}
+					}
+					const externalThinking =
+						cfgExternalThinking.get(settings) &&
+						agent.state.tools.some(tool => tool.name === "think") &&
+						supportsExternalThinking(streamModel);
+					const fallbackCreditRedemption = session?.consumeActiveFallbackCreditRedemption(streamModel);
+					if (streamOptions?.promptCacheKey === undefined) session?.promoteTaskSiblingCandidate(streamModel);
+					const merged: SimpleStreamOptions = {
+						...streamOptions,
+						promptCacheKey: streamOptions?.promptCacheKey ?? session?.getPromptCacheKeyForModel(streamModel),
+						forceReasoningOff: externalThinking || streamOptions?.forceReasoningOff,
+						omitDemotedReasoning:
+							session?.omitsDemotedReasoning(streamModel) || streamOptions?.omitDemotedReasoning,
+					};
+					// The provider calls `onPayload` as it sends, past any wait for an in-flight
+					// slot: the prompt cache entry's lifetime starts there, not here.
+					const onPayload = merged.onPayload;
+					mainRequestProvider = streamModel.provider;
+					detachProviderFrames = syncProviderFrameForwarding(
+						extensionRunner,
+						session.requests,
+						detachProviderFrames,
+					);
+					// The transcript's connection line follows the request from here to its reply's message_end.
+					const request = session.requests.begin(streamModel);
+					const stream = primaryStreamFn(streamModel, context, {
+						...merged,
+						...request.instrument(merged),
+						...(fallbackCreditRedemption !== undefined ? { fallbackCreditRedemption } : {}),
+						onPayload: async (payload, payloadModel, signal) => {
+							session.markPromptCacheDispatched(context);
+							const replacement = await onPayload?.(payload, payloadModel, signal);
+							// Body observers (automation trace capture) see the payload as it is actually sent.
+							request.recordPayload(replacement === undefined ? payload : replacement);
+							return replacement;
+						},
+					});
+					// A request that waited for a provider slot is checked again when it goes out.
+					if (stream instanceof Promise) {
+						stream.catch(error => {
+							if (error instanceof CostCapError) session.reportCostCapRefusal(error.refusal);
+						});
+					}
+					// Every request through this streamFn is this session's own main
+					// loop (side-channel, advisor, and maintenance requests use
+					// dedicated wrappers), so it owns the warmer. The replay omits the
+					// one-shot fallback-credit redemption.
+					session.startCacheWarming(streamModel, context, merged);
+					return stream;
+				}
 			},
 			cursorExecHandlers,
 			getCursorTools: () => (toolSession.toolCommands ? listToolCommands(toolSession.toolCommands) : []),
@@ -6143,6 +6228,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		cfgToolCallSwitches.listen(session, ({ abortOnFabricatedResult }) => {
 			agent.intentTracing = intentTracingActive(settings);
 			agent.abortOnFabricatedToolResult = abortOnFabricatedResult;
+		});
+		session.addDisposer(() => {
+			detachProviderFrames?.();
+			detachProviderFrames = undefined;
 		});
 		// Tool-gating settings add or remove the tools they gate and refresh the
 		// prompt once per coalesced change. Restricted (structured) sessions keep the

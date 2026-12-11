@@ -67,7 +67,7 @@ import {
 	toRestoredQueuedMessage,
 } from "../session/queued-messages";
 import type { RawSseDebugDelta } from "../debug/raw-sse-buffer";
-import type { RequestTrace, RequestTraceState } from "../session/request-trace";
+import { forwardRequestBodies, type RequestTrace, type RequestTraceState } from "../session/request-trace";
 import type { SessionEntry } from "../session/session-entries";
 import type { TokenRateSnapshot } from "../utils/token-rate";
 import { isRpcProxy, type RpcServe } from "./rpc";
@@ -223,6 +223,7 @@ export class SessionPublisher {
 	#requestTrace: RequestTrace | undefined;
 	#requestUnsubscribe: (() => void) | undefined;
 	#requestTimer: Timer | undefined;
+	#stopForwardingBodies: (() => void) | undefined;
 
 	constructor(session: AgentSession, bridge: SessionBridgeClient) {
 		this.session = session;
@@ -338,6 +339,18 @@ export class SessionPublisher {
 		this.#publishRequest(trace);
 	}
 
+	/** Start or stop forwarding the session's request bodies to main (main asks while it observes them). */
+	forwardBodies(on: boolean): void {
+		if (!on || this.#closed) {
+			this.#stopForwardingBodies?.();
+			this.#stopForwardingBodies = undefined;
+			return;
+		}
+		this.#stopForwardingBodies ??= forwardRequestBodies(this.session.requests, bodies => {
+			if (!this.#closed) this.#bridge.remote.notify("requestBodies", this.#key, bodies);
+		});
+	}
+
 	#publishRequest(trace: RequestTrace): void {
 		if (this.#closed) return;
 		const state: RequestTraceState = trace.capture();
@@ -373,6 +386,7 @@ export class SessionPublisher {
 		this.#unsubscribeWakeState();
 		this.#unsubscribeSpeculationState();
 		this.#stopFollowingRequest();
+		this.forwardBodies(false);
 		this.#unsubscribeRequests();
 		this.#bridge.remote.notify("closed", this.#key);
 	}
@@ -745,6 +759,7 @@ export const SESSION_HOST_SERVE: RpcServe<SessionPublisher, SessionHostProtocol>
 	restartRequest: publisher => {
 		publisher.session.requests.live?.restart();
 	},
+	forwardRequestBodies: (publisher, on) => publisher.forwardBodies(on),
 	watchRawSse: (publisher, sink) => publisher.watchRawSse(sink),
 	rawSseText: publisher => publisher.rawSseText(),
 };

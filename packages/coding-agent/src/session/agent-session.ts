@@ -208,6 +208,7 @@ import type {
 } from "../extensibility/extensions";
 import { emitSessionShutdownEvent, TOP_LEVEL_AGENT, UNAVAILABLE_ANNOTATIONS } from "../extensibility/extensions";
 import { extensionEventFromSessionEvent } from "../extensibility/extensions/lifecycle-mirror";
+import { attachRuntimeHooks } from "../extensibility/runtime-hooks";
 import { ManagedTimers } from "../extensibility/extensions/managed-timers";
 import { createExtensionModelQuery } from "../extensibility/extensions/model-api";
 import { createNoOpUIContext } from "../extensibility/extensions/noop-ui-context";
@@ -2800,7 +2801,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.#goalModeState?.enabled === true && this.#goalModeState.goal.status === "budget-limited",
 			prewalkWillHandoff: () => this.#prewalk.willHandoff,
 			consumeLastServedToolChoiceLabel: () => this.#toolChoiceQueue.consumeLastServedLabel(),
-			phasesChanged: () => this.#mirrorTodoPhases(),
+			phasesChanged: () => {
+				this.#mirrorTodoPhases();
+				this.#emitTodosChanged();
+			},
 		};
 		this.#todo = new TodoTracker(todoHost);
 		this.#scheduledPrompts = new PromptScheduler({
@@ -3727,6 +3731,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		syncCostCapGate();
 		this.addDisposer(this.#costGate.onCapChange(syncCostCapGate));
 		this.addDisposer(() => removeCostCapGate?.());
+		if (this.#extensionRunner) this.addDisposer(attachRuntimeHooks(this, this.#extensionRunner));
+		this.#todoHookLive = true;
 
 		const handoffHost: SessionHandoffHost = {
 			agent: this.agent,
@@ -4568,6 +4574,18 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	reportCostCapRefusal(refusal: CostCapRefusal): void {
 		this.#costCapRefusal = refusal;
 		this.emitNotice("error", refusal.message, COST_GATE_NOTICE_SOURCE);
+		const runner = this.#extensionRunner;
+		if (runner?.hasHandlers("cost_cap_refused")) {
+			void runner
+				.emit({
+					type: "cost_cap_refused",
+					gate: "session.maxCost",
+					reason: refusal.message,
+					spentUsd: refusal.spent,
+					maxUsd: refusal.cap,
+				})
+				.catch(() => {});
+		}
 	}
 
 	/** Records and announces a cost-cap refusal of the next model request; `undefined` lets it through. */
@@ -4580,9 +4598,19 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** A gate seeded with this session file's recorded spend. */
 	#createCostGate(): CostGate {
-		return new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, message =>
-			this.emitNotice("warning", message, COST_GATE_NOTICE_SOURCE),
-		);
+		return new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, (message, info) => {
+			this.emitNotice("warning", message, COST_GATE_NOTICE_SOURCE);
+			const runner = this.#extensionRunner;
+			if (!runner?.hasHandlers("cost_warning")) return;
+			void runner
+				.emit({
+					type: "cost_warning",
+					spentUsd: info.spentUsd,
+					warnUsd: info.warnUsd,
+					...(info.maxUsd !== undefined ? { maxUsd: info.maxUsd } : {}),
+				})
+				.catch(() => {});
+		});
 	}
 
 	/**
@@ -4847,6 +4875,24 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				});
 			}
 		}
+		this.#mirrorSyncExtensionEvent(event);
+	}
+
+	/**
+	 * State changes fanned out only through the synchronous `#emit` reach extensions here,
+	 * detached: a model switch or queue edit never awaits a handler.
+	 */
+	#mirrorSyncExtensionEvent(event: AgentSessionEvent): void {
+		if (event.type !== "queue_update" && event.type !== "model_changed" && event.type !== "thinking_level_changed") {
+			return;
+		}
+		const runner = this.#extensionRunner;
+		if (!runner?.hasHandlers(event.type)) return;
+		const model = this.model;
+		const mapped = extensionEventFromSessionEvent(event, this.#turnIndex, {
+			model: model ? { provider: model.provider, id: model.id } : undefined,
+		});
+		if (mapped) void runner.emit(mapped).catch(() => {});
 	}
 
 	#emitRunState(state: "running" | "idle"): void {
@@ -4918,7 +4964,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				text: scheduled.text,
 				reason: `Scheduled prompt #${scheduled.id} was not sent: ${toError(error).message}`,
 			});
-			return "done";
+			return "refused";
 		}
 		if (taken) {
 			run.catch((error: unknown) =>
@@ -7222,6 +7268,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// the loop's session messages, so `session_stop` control hooks are not blocked by
 		// unrelated notification-only work.
 		if (event.type === "agent_end" || event.type === "agent_pause") return;
+		// Delivered by `#mirrorSyncExtensionEvent`, which every `#emit` runs.
+		if (event.type === "queue_update" || event.type === "model_changed" || event.type === "thinking_level_changed") {
+			return;
+		}
 		if (!this.#extensionRunner.hasHandlers(event.type)) return;
 		const mapped = extensionEventFromSessionEvent(event, this.#turnIndex);
 		if (!mapped) return;
@@ -13450,6 +13500,25 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * out before the event, after a resume it follows `session_switch`, and a resume undone after
 	 * `session_switch` may already have sent the other session's list (the old session's follows).
 	 */
+	/** Phases last reported to `todos_changed` handlers. */
+	#hookTodoPhases: TodoPhase[] = [];
+	/** Set once the constructor finished: the list loaded from the session file is the baseline, not a change. */
+	#todoHookLive = false;
+
+	#emitTodosChanged(): void {
+		if (!this.#todoHookLive) {
+			this.#hookTodoPhases = this.#todo.phases;
+			return;
+		}
+		const runner = this.#extensionRunner;
+		if (!runner?.hasHandlers("todos_changed")) return;
+		const phases = this.#todo.phases;
+		const previous = this.#hookTodoPhases;
+		if (Bun.deepEquals(previous, phases)) return;
+		this.#hookTodoPhases = phases;
+		void runner.emit({ type: "todos_changed", phases, previous }).catch(() => {});
+	}
+
 	#mirrorTodoPhases(): void {
 		const backend = this.#todoBackend();
 		if (backend !== undefined) this.#extensionRunner?.syncTodoBackend(backend, this.#todo.phases);

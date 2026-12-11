@@ -456,6 +456,7 @@ export class RequestMonitor {
 	#last: RequestTrace | undefined;
 	readonly #listeners = new Set<(trace: RequestTrace) => void>();
 	readonly #bodyListeners = new Set<RequestBodyListener>();
+	readonly #bodyObservers = new Set<(observing: boolean) => void>();
 
 	/** The request in flight, until its reply's `message_end`. */
 	get live(): RequestTrace | undefined {
@@ -508,12 +509,57 @@ export class RequestMonitor {
 	/**
 	 * Calls `listener` with every request payload and raw response frame of the requests this
 	 * monitor begins on this thread, including the one in flight; returns the unsubscribe.
-	 * Nothing is copied or retained while no listener is attached. Mirrors of requests running on
-	 * another thread carry no bodies.
+	 * Nothing is copied or retained while no listener is attached. For mirrors of requests running
+	 * on another thread, the home thread forwards bodies only while this monitor has a listener
+	 * (see {@link onBodyObservers}, {@link mirrorBodies}).
 	 */
 	observeBodies(listener: RequestBodyListener): () => void {
+		if (this.#bodyListeners.has(listener)) return () => this.#removeBodyListener(listener);
 		this.#bodyListeners.add(listener);
-		return () => this.#bodyListeners.delete(listener);
+		if (this.#bodyListeners.size === 1) this.#notifyBodyObservers(true);
+		return () => this.#removeBodyListener(listener);
+	}
+
+	/** Whether any {@link observeBodies} listener is attached. */
+	get observingBodies(): boolean {
+		return this.#bodyListeners.size > 0;
+	}
+
+	/**
+	 * Calls `observer` with true when the first body listener attaches and false when the last
+	 * detaches (a mirror uses it to start/stop its home thread forwarding bodies); returns the unsubscribe.
+	 */
+	onBodyObservers(observer: (observing: boolean) => void): () => void {
+		this.#bodyObservers.add(observer);
+		return () => this.#bodyObservers.delete(observer);
+	}
+
+	/** Deliver bodies forwarded from the thread a mirrored request runs on; dropped while unobserved. */
+	mirrorBodies(bodies: readonly RequestBody[]): void {
+		if (this.#bodyListeners.size === 0) return;
+		for (const body of bodies) {
+			for (const listener of this.#bodyListeners) {
+				try {
+					listener(body);
+				} catch (error) {
+					logger.warn("Request body listener threw", { error: String(error) });
+				}
+			}
+		}
+	}
+
+	#removeBodyListener(listener: RequestBodyListener): void {
+		if (this.#bodyListeners.delete(listener) && this.#bodyListeners.size === 0) this.#notifyBodyObservers(false);
+	}
+
+	#notifyBodyObservers(observing: boolean): void {
+		for (const observer of this.#bodyObservers) {
+			try {
+				observer(observing);
+			} catch (error) {
+				logger.warn("Request body observer threw", { error: String(error) });
+			}
+		}
 	}
 
 	/**
@@ -560,7 +606,82 @@ export class RequestMonitor {
 		this.#last = undefined;
 		this.#listeners.clear();
 		this.#bodyListeners.clear();
+		this.#bodyObservers.clear();
 	}
+}
+
+/** Largest single body (UTF-16 chars of its frame data or JSON payload) forwarded across threads. */
+export const FORWARDED_BODY_MAX_CHARS = 64 * 1024;
+/** Body chars forwarded per trace; past it frames are dropped after one `truncated` marker. */
+export const FORWARDED_TRACE_BUDGET_CHARS = 8 * 1024 * 1024;
+
+function capBody(body: RequestBody): { body: RequestBody; chars: number } {
+	if (body.kind === "response_frame") {
+		if (body.data.length <= FORWARDED_BODY_MAX_CHARS) return { body, chars: body.data.length };
+		return { body: { ...body, data: body.data.slice(0, FORWARDED_BODY_MAX_CHARS) }, chars: FORWARDED_BODY_MAX_CHARS };
+	}
+	let text: string;
+	try {
+		text = JSON.stringify(body.payload) ?? "null";
+	} catch {
+		text = String(body.payload);
+	}
+	if (text.length <= FORWARDED_BODY_MAX_CHARS) return { body, chars: text.length };
+	return {
+		body: {
+			traceId: body.traceId,
+			kind: "request",
+			payload: { truncated: true, json: text.slice(0, FORWARDED_BODY_MAX_CHARS) },
+		},
+		chars: FORWARDED_BODY_MAX_CHARS,
+	};
+}
+
+/**
+ * Forward `monitor`'s bodies to `post` (the home side of a mirrored session) until the returned
+ * callable stops it. Bodies are capped at {@link FORWARDED_BODY_MAX_CHARS}, each trace at
+ * {@link FORWARDED_TRACE_BUDGET_CHARS} (then one `truncated` marker frame), and batched per
+ * microtask so the provider stream never waits on the channel.
+ */
+export function forwardRequestBodies(monitor: RequestMonitor, post: (bodies: RequestBody[]) => void): () => void {
+	let pending: RequestBody[] = [];
+	let scheduled = false;
+	let stopped = false;
+	const spent = new Map<number, number>();
+	const flush = (): void => {
+		scheduled = false;
+		if (stopped || pending.length === 0) return;
+		const batch = pending;
+		pending = [];
+		try {
+			post(batch);
+		} catch (error) {
+			logger.warn("Failed to forward request bodies", { error: String(error) });
+		}
+	};
+	const unsubscribe = monitor.observeBodies(raw => {
+		const used = spent.get(raw.traceId) ?? 0;
+		if (used < 0) return;
+		if (spent.size > 8 && !spent.has(raw.traceId)) spent.clear();
+		const { body, chars } = capBody(raw);
+		if (used + chars > FORWARDED_TRACE_BUDGET_CHARS) {
+			spent.set(raw.traceId, -1);
+			pending.push({ traceId: raw.traceId, kind: "response_frame", event: "truncated", data: "" });
+		} else {
+			spent.set(raw.traceId, used + chars);
+			pending.push(body);
+		}
+		if (!scheduled) {
+			scheduled = true;
+			queueMicrotask(flush);
+		}
+	});
+	return () => {
+		if (stopped) return;
+		flush();
+		stopped = true;
+		unsubscribe();
+	};
 }
 
 function hostOf(baseUrl: string | undefined): string | undefined {

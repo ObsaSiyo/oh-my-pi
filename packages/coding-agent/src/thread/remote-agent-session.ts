@@ -110,7 +110,7 @@ import type { AgentDefinition } from "../task/types";
 import type { WorkPoolYieldItem } from "../task/workpool-yield";
 import { USER_TODO_EDIT_CUSTOM_TYPE } from "../tools/todo";
 import { RawSseMirror } from "../debug/raw-sse-buffer";
-import { RequestMonitor, type RequestTraceState } from "../session/request-trace";
+import { type RequestBody, RequestMonitor, type RequestTraceState } from "../session/request-trace";
 import { TokenRateMirror, type TokenRateSnapshot } from "../utils/token-rate";
 import type { ThreadId } from "./identity";
 import { type RemoteObject, RpcClosedError, rpcSync } from "./rpc";
@@ -324,6 +324,7 @@ export class RemoteAgentSession implements AgentViewSession {
 		this.home = init.home;
 		this.agentId = init.agentId;
 		this.#host = init.host;
+		this.requests.onBodyObservers(on => this.#notify("forwardRequestBodies", on));
 		this.#modelRegistry = init.modelRegistry ?? undefined;
 		this.#asyncJobs = init.asyncJobManager ?? undefined;
 		this.#state = init.state;
@@ -1032,6 +1033,12 @@ export class RemoteAgentSession implements AgentViewSession {
 	applyRequest(state: RequestTraceState): void {
 		if (this.#closed !== undefined) return;
 		this.requests.mirror(state, () => this.#notify("restartRequest"));
+	}
+
+	/** Bridge only: bodies the home thread forwarded while {@link requests} has body listeners. */
+	applyRequestBodies(bodies: RequestBody[]): void {
+		if (this.#closed !== undefined) return;
+		this.requests.mirrorBodies(bodies);
 	}
 
 	/** The home thread's captured raw SSE stream as text; a live view reads {@link rawSseDebugBuffer} instead. */

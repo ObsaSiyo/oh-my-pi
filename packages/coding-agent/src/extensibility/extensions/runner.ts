@@ -77,6 +77,10 @@ import type {
 	BeforeProviderRequestEventResult,
 	BeforeSubagentSpawnEvent,
 	BeforeSubagentSpawnEventResult,
+	AutomationRequestEvent,
+	AutomationRequestResult,
+	RequestAdmissionEvent,
+	RequestAdmissionResult,
 	CompactOptions,
 	ContextBreakdown,
 	ContextEvent,
@@ -505,6 +509,8 @@ type RunnerEmitEvent = Exclude<
 	| BeforeAgentStartEvent
 	| ResourcesDiscoverEvent
 	| InputEvent
+	| RequestAdmissionEvent
+	| AutomationRequestEvent
 >;
 
 type SessionBeforeEvent = Extract<
@@ -3197,5 +3203,52 @@ export class ExtensionRunner {
 		}
 
 		return chosen;
+	}
+
+	/**
+	 * `request_admission`: the first handler that blocks refuses the model request. Runs before
+	 * every main-loop request, so it returns immediately when nobody listens.
+	 */
+	async emitRequestAdmission(
+		event: RequestAdmissionEvent,
+		signal?: AbortSignal,
+	): Promise<(RequestAdmissionResult & { gate: string }) | undefined> {
+		if (!this.hasHandlers("request_admission")) return undefined;
+		const ctx = this.createContext();
+		for (const ext of this.extensions) {
+			for (const handler of ext.handlers.get("request_admission") ?? []) {
+				const result = (await this.#runHandlerWithTimeout(
+					handler,
+					event,
+					ctx,
+					ext,
+					extensionHandlerTimeoutMs,
+					undefined,
+					signal,
+				)) as RequestAdmissionResult | undefined;
+				if (result?.block) return { ...result, gate: result.gate ?? ext.path };
+			}
+		}
+		return undefined;
+	}
+
+	/**
+	 * `automation_request`: the first `deny` wins; otherwise any `allow` skips the host dialog;
+	 * no answer (or `ask`) leaves the dialog in place.
+	 */
+	async emitAutomationRequest(event: AutomationRequestEvent): Promise<AutomationRequestResult | undefined> {
+		if (!this.hasHandlers("automation_request")) return undefined;
+		const ctx = this.createContext();
+		let allowed: AutomationRequestResult | undefined;
+		for (const ext of this.extensions) {
+			for (const handler of ext.handlers.get("automation_request") ?? []) {
+				const result = (await this.#runHandlerWithTimeout(handler, event, ctx, ext, extensionHandlerTimeoutMs)) as
+					| AutomationRequestResult
+					| undefined;
+				if (result?.decision === "deny") return result;
+				if (result?.decision === "allow") allowed ??= result;
+			}
+		}
+		return allowed;
 	}
 }

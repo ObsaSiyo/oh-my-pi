@@ -164,6 +164,33 @@ import type {
 	TurnEndEvent,
 	TurnStartEvent,
 } from "../shared-events";
+import type {
+	AutomationRequestEvent,
+	AutomationRequestResult,
+	CostCapRefusedEvent,
+	CostWarningEvent,
+	DialogClosedEvent,
+	DialogOpenedEvent,
+	HookEvent,
+	IrcMessageEvent,
+	JobEndEvent,
+	JobStartEvent,
+	LoopIterationEvent,
+	ModelChangedEvent,
+	ProviderFrameEvent,
+	QueueUpdateEvent,
+	RequestAdmissionEvent,
+	RequestAdmissionResult,
+	ScheduleAddedEvent,
+	ScheduleDroppedEvent,
+	ScheduleDueEvent,
+	SubagentEndEvent,
+	SubagentProgressEvent,
+	SubagentStartEvent,
+	ThinkingLevelChangedEvent,
+	TodosChangedEvent,
+} from "../hook-events";
+export type * from "../hook-events";
 import type { SessionControlContext } from "../session-handler-types";
 import type { Skill } from "../skills";
 import type { SlashCommandInfo } from "../slash-commands";
@@ -1986,7 +2013,8 @@ export type ExtensionEvent =
 	| PlanReviewRequestedEvent
 	| PlanReviewResolvedEvent
 	| ModeChangedEvent
-	| AgentViewChangedEvent;
+	| AgentViewChangedEvent
+	| HookEvent;
 
 // ============================================================================
 // Event Results
@@ -2261,6 +2289,27 @@ export interface ExtensionAPI {
 	on(event: "ttsr_triggered", handler: ExtensionHandler<TtsrTriggeredEvent>): void;
 	on(event: "todo_reminder", handler: ExtensionHandler<TodoReminderEvent>): void;
 	on(event: "goal_updated", handler: ExtensionHandler<GoalUpdatedEvent>): void;
+	on(event: "subagent_start", handler: ExtensionHandler<SubagentStartEvent>): void;
+	on(event: "subagent_progress", handler: ExtensionHandler<SubagentProgressEvent>): void;
+	on(event: "subagent_end", handler: ExtensionHandler<SubagentEndEvent>): void;
+	on(event: "cost_warning", handler: ExtensionHandler<CostWarningEvent>): void;
+	on(event: "cost_cap_refused", handler: ExtensionHandler<CostCapRefusedEvent>): void;
+	on(event: "request_admission", handler: ExtensionHandler<RequestAdmissionEvent, RequestAdmissionResult>): void;
+	on(event: "provider_frame", handler: ExtensionHandler<ProviderFrameEvent>): void;
+	on(event: "job_start", handler: ExtensionHandler<JobStartEvent>): void;
+	on(event: "job_end", handler: ExtensionHandler<JobEndEvent>): void;
+	on(event: "todos_changed", handler: ExtensionHandler<TodosChangedEvent>): void;
+	on(event: "queue_update", handler: ExtensionHandler<QueueUpdateEvent>): void;
+	on(event: "schedule_added", handler: ExtensionHandler<ScheduleAddedEvent>): void;
+	on(event: "schedule_due", handler: ExtensionHandler<ScheduleDueEvent>): void;
+	on(event: "schedule_dropped", handler: ExtensionHandler<ScheduleDroppedEvent>): void;
+	on(event: "loop_iteration", handler: ExtensionHandler<LoopIterationEvent>): void;
+	on(event: "model_changed", handler: ExtensionHandler<ModelChangedEvent>): void;
+	on(event: "thinking_level_changed", handler: ExtensionHandler<ThinkingLevelChangedEvent>): void;
+	on(event: "irc_message", handler: ExtensionHandler<IrcMessageEvent>): void;
+	on(event: "dialog_opened", handler: ExtensionHandler<DialogOpenedEvent>): void;
+	on(event: "dialog_closed", handler: ExtensionHandler<DialogClosedEvent>): void;
+	on(event: "automation_request", handler: ExtensionHandler<AutomationRequestEvent, AutomationRequestResult>): void;
 	on(event: "credential_disabled", handler: ExtensionHandler<CredentialDisabledEvent>): void;
 	on(event: "input", handler: ExtensionHandler<InputEvent, InputEventResult>): void;
 	on(event: "tool_approval_requested", handler: ExtensionHandler<ToolApprovalRequestedEvent>): void;

@@ -47,6 +47,7 @@ import type {
 	TurnStartEvent,
 } from "./types";
 import type { GoalUpdatedEvent } from "../shared-events";
+import type { IrcMessageEvent, ModelChangedEvent, QueueUpdateEvent, ThinkingLevelChangedEvent } from "../hook-events";
 
 /**
  * Clone one top-level notification field without ever returning an object
@@ -98,7 +99,17 @@ export type MappedExtensionEvent =
 	| RetryFallbackSucceededEvent
 	| TtsrTriggeredEvent
 	| TodoReminderEvent
-	| GoalUpdatedEvent;
+	| GoalUpdatedEvent
+	| QueueUpdateEvent
+	| ModelChangedEvent
+	| ThinkingLevelChangedEvent
+	| IrcMessageEvent;
+
+/** Session state a mapping needs when the session event carries no payload of its own. */
+export interface SessionEventMappingContext {
+	/** The session's current model; `model_changed` maps only when it is known. */
+	model?: { provider: string; id: string };
+}
 /**
  * Map a session event onto the extension event `AgentSession` emits for it
  * (see `#emitExtensionEvent` there). Returns `null` for events with no
@@ -113,6 +124,7 @@ export type MappedExtensionEvent =
 export function extensionEventFromSessionEvent(
 	event: AgentSessionEvent,
 	turnIndex: number,
+	context?: SessionEventMappingContext,
 ): MappedExtensionEvent | null {
 	switch (event.type) {
 		case "agent_start":
@@ -231,6 +243,27 @@ export function extensionEventFromSessionEvent(
 			};
 		case "goal_updated":
 			return { type: "goal_updated", goal: event.goal, state: event.state };
+		case "queue_update":
+			return {
+				type: "queue_update",
+				steering: [...event.steering],
+				followUp: [...event.followUp],
+				liveSteered: event.liveSteered,
+			};
+		case "model_changed": {
+			const model = context?.model;
+			return model ? { type: "model_changed", provider: model.provider, model: model.id } : null;
+		}
+		case "thinking_level_changed":
+			return { type: "thinking_level_changed", level: event.thinkingLevel ?? "off" };
+		case "irc_message": {
+			const details = (event.message.details ?? {}) as Record<string, unknown>;
+			const body = details.message ?? details.body;
+			const ircEvent: IrcMessageEvent = { type: "irc_message", text: typeof body === "string" ? body : "" };
+			if (typeof details.from === "string") ircEvent.from = details.from;
+			if (typeof details.to === "string") ircEvent.to = details.to;
+			return ircEvent;
+		}
 		default:
 			return null;
 	}

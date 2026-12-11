@@ -837,6 +837,44 @@ An extension can answer the approval prompts a user would otherwise answer at th
 
 - `before_subagent_spawn` → `{ model?: string | string[]; block?: boolean; reason?: string; note?: string }`. Fires in the parent session exactly once per spawned child (`task`, eval `agent()`, workpool workers), at dispatch before the child resolves its model — never during a frontend's validation preflight, so stateful routers (round-robin, quota) advance once per child. The event carries `agent`, `invocationKind`, `modelRole` (the pre-expansion role alias, when any), the expanded `patterns` core would use, and an optional stable `spawnKey`; children dispatched by the `task` tool also carry `parentToolCallId` (that `task` call's id) and `itemIndex` (the item's position in `tasks[]`, 0 for the flat shape), so a decision made in `tool_call` can be matched to exactly its spawn. A returned `model` replaces the spawn's attempt-ordered patterns while keeping the role identity, so the remaining entries become the child's retry fallback chain; handlers run in extension order and the last returned `model` wins, along with its `note`, which the task UI shows as the spawn's routing reason on live, async, and settled rows. `block: true` refuses the spawn with `reason`. Cancelling the spawn releases an awaiting handler (its result is discarded and pending `ctx.ui` dialogs close) instead of holding the spawn until the handler timeout.
 
+- `subagent_start` / `subagent_progress` / `subagent_end` report each subagent of this session's tree, nested ones included, from the same data the Subagents panel renders:
+  - **Every event:** `subagentId`, `parentId` (`Main` for a direct child), `agent` and `description`.
+  - **Progress:** at most about once a second per subagent. It carries `status`, `toolCount`, `requests`, `tokens`, `cost`, `contextPercent`, `currentTool` and `lastIntent`.
+  - **End:** carries `status` (`completed`, `failed`, `aborted` or `unknown`), `tokens`, `cost` and `durationMs`.
+
+### Spend
+
+- `cost_warning` — `{ spentUsd, warnUsd, maxUsd? }` once each time session-tree spend crosses `session.warnCost`.
+- `cost_cap_refused` — `{ gate, reason, spentUsd, maxUsd? }` when a model request is refused, by `session.maxCost` (`gate: "session.maxCost"`) or by a `request_admission` handler.
+- `request_admission` → `{ block?: boolean; reason?: string; gate?: string }`. Runs before every main-loop model request with `{ provider, model, spentUsd, maxUsd? }`. The first handler that blocks refuses the request the same way a `session.maxCost` stop does; `gate` defaults to the extension's path.
+
+### Provider frames
+
+- `provider_frame` — `{ requestId, provider, model, event, data }` for each raw streamed response frame of a main-loop request (keep-alives skipped). `requestId` matches `/debug request` and `omp automation trace`. Observation only. omp attaches to the request stream only while some extension has a handler and detaches when none remain. Frames are not redacted.
+
+### Jobs, todos, queue, scheduler and loop
+
+- `job_start` / `job_end` — `{ jobId, jobType, label }`; the end adds `status`, an `output` tail (at most 4000 characters) and `durationMs`. The source is the job manager behind `proc://` and the "waiting on N jobs" line.
+- `todos_changed` — `{ phases, previous }` whenever the session's todo list really changes (the todo tool, `/todo`, auto-clear, branch switches). The list loaded with the session is the baseline, not a change.
+- `queue_update` — `{ steering, followUp, liveSteered }` when the steering or follow-up queue changes.
+- `schedule_added` / `schedule_due` / `schedule_dropped` — `{ id, text, dueAt }`; dropped adds `reason`: `cancelled`, or `refused` when the session refused a due prompt (for example a cost cap). A refused prompt is not retried.
+- `loop_iteration` — `{ prompt, iteration, remaining? }` each time `/loop` submits its prompt.
+
+### Model, agent messages and dialogs
+
+- `model_changed` — `{ provider, model }` when the active model actually changes.
+- `thinking_level_changed` — `{ level }`.
+- `irc_message` — `{ from?, to?, text }` for messages between agents.
+- `dialog_opened` / `dialog_closed` — `{ dialogId, kind, title }`. Open adds `message`, close adds `state` (`approved`, `answered`, `denied`, `timeout` or `cancelled`).
+  - **Which dialogs:** every dialog an extension or tool opens through the UI context: `confirm`, `select`, `input`, `editor`, `ask` and `form`.
+  - **Answering:** dialogs are still answered only at the terminal.
+
+### Automation requests
+
+- `automation_request` → `{ decision?: "allow" | "deny" | "ask"; reason?: string }`. Runs before `omp automation` shows its confirmation dialog for an operation that starts model turns or a trace capture. The event is `{ op, sessionId, effect }`.
+  - **Precedence:** the first `deny` refuses the request; otherwise any `allow` skips the dialog; no answer (or `ask`) shows the dialog as usual.
+  - **Recording:** every decision is recorded in automation `approvals`.
+
 ### Reliability/runtime signals
 
 - `auto_compaction_start` / `auto_compaction_end`

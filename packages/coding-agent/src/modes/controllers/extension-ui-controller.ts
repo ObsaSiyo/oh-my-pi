@@ -87,6 +87,7 @@ import { swipeDeckKeyHints } from "../../ui/styles/forms/swipe-deck";
 import { formatKeyHint, formatKeyHints } from "../../ui/keys/hints";
 import { type ApprovalChoice, ApprovalDialog } from "../../ui/overlays/panels/approval-dialog";
 import { AskDialog, AskDialogModel } from "../../ui/overlays/panels/ask-dialog";
+import type { DialogKind as HookDialogKind, DialogState as HookDialogState } from "../../extensibility/hook-events";
 import { HookEditor, type HookEditorHandle, HookInput } from "../../ui/overlays/panels/hook-dialogs";
 import { HookSelector } from "../../ui/overlays/pickers/hook-selector";
 import { type OverlayHandle, type OverlayOptions, within } from "../../ui/shell";
@@ -194,6 +195,11 @@ function givenFormAnswers(form: HtmlForm, given: HtmlFormResult): ExtensionFormD
 /** The Decline button of a declinable form; see `ExtensionUIContext.declinableFormDialog`. */
 const DECLINE_ACTIONS: readonly HtmlFormAction[] = [{ id: "decline", label: "Decline" }];
 
+/** How a value-returning dialog closed: no value means the user dismissed it. */
+function answered(value: unknown): HookDialogState {
+	return value === undefined || value === null ? "cancelled" : "answered";
+}
+
 export class ExtensionUiController {
 	#extensionTerminalInputEntries = new Set<{ active: boolean; unsubscribe: () => void }>();
 	#unsubscribeBeforeSessionSwitch?: () => void;
@@ -254,17 +260,71 @@ export class ExtensionUiController {
 		await this.ctx.reloadTodos();
 	}
 
+	/** Run one extension/tool dialog while the host records it (automation approvals, dialog hooks). */
+	async #tracked<T>(
+		kind: HookDialogKind,
+		title: string,
+		message: string,
+		show: () => Promise<T>,
+		outcome: (value: T) => HookDialogState,
+	): Promise<T> {
+		const settle = this.ctx.trackDialog(kind, title, message);
+		try {
+			const value = await show();
+			settle(outcome(value));
+			return value;
+		} catch (error) {
+			settle("cancelled");
+			throw error;
+		}
+	}
 	/** Initialize the hook system with TUI-based UI context. */
 	async initHooksAndCustomTools(): Promise<void> {
 		const uiContext: ExtensionHostUIContext = {
 			timeoutStartsOnPresentation: true,
 			supportsEditor: true,
-			select: (title, options, dialogOptions) => this.showCollabAwareSelector(title, options, dialogOptions),
-			confirm: (title, message, dialogOptions) => this.showHookConfirm(title, message, dialogOptions),
-			input: (title, placeholder, dialogOptions) => this.showHookInput(title, placeholder, dialogOptions),
-			askDialog: (questions, dialogOptions) => this.showAskDialog(questions, dialogOptions),
-			formDialog: (html, dialogOptions) => this.showFormDialog(html, dialogOptions),
-			declinableFormDialog: (html, dialogOptions) => this.showDeclinableFormDialog(html, dialogOptions),
+			select: (title, options, dialogOptions) =>
+				this.#tracked(
+					"select",
+					title,
+					options.map(option => (typeof option === "string" ? option : option.label)).join("\n"),
+					() => this.showCollabAwareSelector(title, options, dialogOptions),
+					answered,
+				),
+			confirm: (title, message, dialogOptions) =>
+				this.#tracked(
+					"confirm",
+					title,
+					message,
+					() => this.showHookConfirm(title, message, dialogOptions),
+					confirmed => (confirmed ? "approved" : dialogOptions?.signal?.aborted ? "timeout" : "denied"),
+				),
+			input: (title, placeholder, dialogOptions) =>
+				this.#tracked(
+					"input",
+					title,
+					placeholder ?? "",
+					() => this.showHookInput(title, placeholder, dialogOptions),
+					answered,
+				),
+			askDialog: (questions, dialogOptions) =>
+				this.#tracked(
+					"ask",
+					questions[0]?.question ?? "Questions",
+					JSON.stringify(questions),
+					() => this.showAskDialog(questions, dialogOptions),
+					answered,
+				),
+			formDialog: (html, dialogOptions) =>
+				this.#tracked("form", "Form", html, () => this.showFormDialog(html, dialogOptions), answered),
+			declinableFormDialog: (html, dialogOptions) =>
+				this.#tracked(
+					"form",
+					"Form",
+					html,
+					() => this.showDeclinableFormDialog(html, dialogOptions),
+					result => (result === "cancel" || result === "decline" ? "cancelled" : "answered"),
+				),
 			approve: (prompt, dialogOptions) => this.showCollabAwareApproval(prompt, dialogOptions),
 			notify: (message, type) => this.showHookNotify(message, type),
 			onTerminalInput: handler => this.addExtensionTerminalInputListener(handler),
@@ -286,8 +346,15 @@ export class ExtensionUiController {
 			},
 			getEditorText: () => this.ctx.composer.text(),
 			editor: (title, prefill, dialogOptions, editorOptions) =>
-				this.#raceCollabDialog({ kind: "editor", title, prefill }, dialogOptions?.signal, signal =>
-					this.showHookEditor(title, prefill, { ...dialogOptions, signal }, editorOptions),
+				this.#tracked(
+					"editor",
+					title,
+					prefill ?? "",
+					() =>
+						this.#raceCollabDialog({ kind: "editor", title, prefill }, dialogOptions?.signal, signal =>
+							this.showHookEditor(title, prefill, { ...dialogOptions, signal }, editorOptions),
+						),
+					answered,
 				),
 			addAutocompleteProvider: factory => this.ctx.addAutocompleteProvider(factory),
 			composer: {
