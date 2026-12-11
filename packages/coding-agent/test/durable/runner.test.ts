@@ -580,7 +580,7 @@ describe("Supervisor", () => {
 		expect(await run.done).toEqual({ status: "retry", error: "busy: fake busy" });
 		expect(h.queue.get(w.id)).toMatchObject({ status: "pending", dueAt: 3_000, attempts: 1 });
 		expect(received(h).some(m => m.type === "queued_prompt")).toBe(false);
-		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end", "session_file"]);
+		expect(h.events.map(e => e.type)).toEqual(["run_start", "run_baseline", "run_end"]);
 		expect(h.events[2].data).toMatchObject({ status: "retry", retryAt: 3_000 });
 		expect(h.bots.get("b1")?.state).toBe("idle");
 		killAll(h);
