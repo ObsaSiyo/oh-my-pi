@@ -567,3 +567,7 @@ Defined in `packages/coding-agent/src/session/context-settings.ts`:
 - `branchSummary.reserveTokens` = `16384`
 
 These values are consumed at runtime by `AgentSession`, `SessionMaintenance`, and the compaction/branch-summarization modules.
+
+## Context awareness (`get_context_status`)
+
+RPC `get_context_status` (read-only) goes beyond `contextUsage`: it projects the next turn (`fit`: current tokens + `nextInputTokens` + output headroom against the window), says whether occupancy is `measured`, `estimated` or `unknown`, and names the maintenance the installed `compaction.methodOrder` would pick, with its disclosure (sends transcript to a model/provider, modifies the journal, drops detail, recoverable or not) and the last compaction method on the branch. Images and provider-opaque replay data make occupancy an estimate: near the window `fits` is `null`, not a guess. Notes-backed rollover (`handoff`) is only chosen when the session has tools; `remote` only when the active model can replay the native state. When every method was tried without progress the plan is a recoverable `stop`; it never resets the session, switches models or runs anything. An action that sends transcript data or drops detail reports `requiresApproval`. Existing `compaction.*`, `snapcompact.*`, `branchSummary.*` and `contextPromotion.enabled` behavior is unchanged. A summary never claims to restore original bytes, and pruned history is only marked recoverable when a spill or archive reference exists (`shake`, `snapcompact`).

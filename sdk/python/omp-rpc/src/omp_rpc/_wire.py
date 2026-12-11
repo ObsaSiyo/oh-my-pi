@@ -160,6 +160,11 @@ _ESTIMATE_UNCERTAINTY_VALUES: Final[frozenset[str]] = frozenset({"no-tokenizer",
 _decode_estimate_uncertainty = cast("Decoder[EstimateUncertainty]", literal(_ESTIMATE_UNCERTAINTY_VALUES))
 
 
+ContextUncertainty: TypeAlias = Literal["no-measurement", "images", "opaque-replay"]
+_CONTEXT_UNCERTAINTY_VALUES: Final[frozenset[str]] = frozenset({"no-measurement", "images", "opaque-replay"})
+_decode_context_uncertainty = cast("Decoder[ContextUncertainty]", literal(_CONTEXT_UNCERTAINTY_VALUES))
+
+
 BtwStatus: TypeAlias = Literal["running", "complete", "cancelled", "error", "interrupted"]
 """Side-question turn lifecycle; `interrupted` marks a turn whose process died while it ran."""
 _BTW_STATUS_VALUES: Final[frozenset[str]] = frozenset({"running", "complete", "cancelled", "error", "interrupted"})
@@ -1080,6 +1085,56 @@ class TokenUsageResult:
     usage: TokenUsageReport
     decision: TokenDecision | None = None
     """Present when `nextRequestTokens` was given."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class ContextFit:
+    """Projected next-turn fit; images and opaque replay data make occupancy an estimate."""
+    fits: bool | None
+    """`null`: not established (unknown or uncertain occupancy near the window)."""
+    occupancy: Literal["measured", "estimated", "unknown"]
+    current_tokens: float | None
+    projected_tokens: float | None
+    context_window: int
+    headroom: float | None
+    uncertainty: tuple[ContextUncertainty, ...]
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class MaintenanceDisclosure:
+    sends_transcript: bool
+    """Transcript content goes to a model or provider."""
+    modifies_journal: bool
+    drops_detail: bool
+    recoverable: bool
+    """Original content can be read back afterwards."""
+    note: str
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class MaintenancePlan:
+    action: Literal["none", "compact", "stop"]
+    reason: str
+    method: Literal["remote", "snapcompact", "handoff", "soft", "spotlight", "shake", "smolscan"] | None = None
+    requires_approval: bool | None = None
+    disclosure: MaintenanceDisclosure | None = None
+    recoverable: bool | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class LastMaintenance:
+    method: str
+    """Compaction method of the latest compaction on the branch, or `unknown` for legacy entries."""
+    tokens_after: float | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class ContextStatus:
+    """Context fit and the maintenance a next turn would need, beyond `contextUsage`."""
+    fit: ContextFit
+    plan: MaintenancePlan
+    """What would run next; nothing runs until it is authorized."""
+    last_maintenance: LastMaintenance | None = None
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -2809,6 +2864,59 @@ def parse_token_usage_result(value: object, path: str = "TokenUsageResult") -> T
     )
 
 
+def parse_context_fit(value: object, path: str = "ContextFit") -> ContextFit:
+    payload = expect_object(value, path)
+    return ContextFit(
+        fits=required(payload, "fits", nullable(decode_bool), path),
+        occupancy=required(payload, "occupancy", cast('Decoder[Literal["measured", "estimated", "unknown"]]', literal(frozenset({"measured", "estimated", "unknown"}))), path),
+        current_tokens=required(payload, "currentTokens", nullable(decode_float), path),
+        projected_tokens=required(payload, "projectedTokens", nullable(decode_float), path),
+        context_window=required(payload, "contextWindow", decode_int, path),
+        headroom=required(payload, "headroom", nullable(decode_float), path),
+        uncertainty=required(payload, "uncertainty", array(_decode_context_uncertainty), path),
+    )
+
+
+def parse_maintenance_disclosure(value: object, path: str = "MaintenanceDisclosure") -> MaintenanceDisclosure:
+    payload = expect_object(value, path)
+    return MaintenanceDisclosure(
+        sends_transcript=required(payload, "sendsTranscript", decode_bool, path),
+        modifies_journal=required(payload, "modifiesJournal", decode_bool, path),
+        drops_detail=required(payload, "dropsDetail", decode_bool, path),
+        recoverable=required(payload, "recoverable", decode_bool, path),
+        note=required(payload, "note", decode_str, path),
+    )
+
+
+def parse_maintenance_plan(value: object, path: str = "MaintenancePlan") -> MaintenancePlan:
+    payload = expect_object(value, path)
+    return MaintenancePlan(
+        action=required(payload, "action", cast('Decoder[Literal["none", "compact", "stop"]]', literal(frozenset({"none", "compact", "stop"}))), path),
+        reason=required(payload, "reason", decode_str, path),
+        method=optional(payload, "method", cast('Decoder[Literal["remote", "snapcompact", "handoff", "soft", "spotlight", "shake", "smolscan"]]', literal(frozenset({"remote", "snapcompact", "handoff", "soft", "spotlight", "shake", "smolscan"}))), path),
+        requires_approval=optional(payload, "requiresApproval", decode_bool, path),
+        disclosure=optional(payload, "disclosure", parse_maintenance_disclosure, path),
+        recoverable=optional(payload, "recoverable", decode_bool, path),
+    )
+
+
+def parse_last_maintenance(value: object, path: str = "LastMaintenance") -> LastMaintenance:
+    payload = expect_object(value, path)
+    return LastMaintenance(
+        method=required(payload, "method", decode_str, path),
+        tokens_after=optional(payload, "tokensAfter", decode_float, path),
+    )
+
+
+def parse_context_status(value: object, path: str = "ContextStatus") -> ContextStatus:
+    payload = expect_object(value, path)
+    return ContextStatus(
+        fit=required(payload, "fit", parse_context_fit, path),
+        plan=required(payload, "plan", parse_maintenance_plan, path),
+        last_maintenance=optional(payload, "lastMaintenance", parse_last_maintenance, path),
+    )
+
+
 def parse_scheduled_prompt_info(value: object, path: str = "ScheduledPromptInfo") -> ScheduledPromptInfo:
     payload = expect_object(value, path)
     return ScheduledPromptInfo(
@@ -4427,6 +4535,15 @@ class WireClient:
         data = self._command("get_budget", params)
         return None if data is None else parse_budget_snapshot(data, "get_budget")
 
+    def get_context_status(self, *, next_input_tokens: float | None = None, max_output_tokens: float | None = None) -> ContextStatus:
+        """Projected next-turn context fit, uncertainty, the maintenance method the installed policy would choose with its disclosure and loss notes, and the last maintenance. Read-only: no compaction, pruning or reset runs."""
+        params: dict[str, object] = {}
+        if next_input_tokens is not None:
+            params["nextInputTokens"] = next_input_tokens
+        if max_output_tokens is not None:
+            params["maxOutputTokens"] = max_output_tokens
+        return parse_context_status(self._command("get_context_status", params), "get_context_status")
+
     def get_token_usage(self, next_request_tokens: float | None = None) -> TokenUsageResult:
         """Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts."""
         params: dict[str, object] = {}
@@ -4913,6 +5030,9 @@ __all__ = [
     "ConfigWarningsChangedEvent",
     "ConfiguredThinkingLevel",
     "ConfirmUiRequest",
+    "ContextFit",
+    "ContextStatus",
+    "ContextUncertainty",
     "ContextUsage",
     "CostExclusion",
     "CostWarning",
@@ -4949,6 +5069,7 @@ __all__ = [
     "InterruptMode",
     "IrcMessageEvent",
     "JobInfo",
+    "LastMaintenance",
     "LineRange",
     "LiveConnectResult",
     "LiveEndEvent",
@@ -4965,6 +5086,8 @@ __all__ = [
     "LoopCondition",
     "LoopLimitStatus",
     "LoopStatus",
+    "MaintenanceDisclosure",
+    "MaintenancePlan",
     "ManualCompactionEndEvent",
     "ManualCompactionStartEvent",
     "MessageContent",
@@ -5140,6 +5263,8 @@ __all__ = [
     "parse_config_update_event",
     "parse_config_warnings_changed_event",
     "parse_confirm_ui_request",
+    "parse_context_fit",
+    "parse_context_status",
     "parse_context_usage",
     "parse_custom_message",
     "parse_developer_message",
@@ -5168,6 +5293,7 @@ __all__ = [
     "parse_input_ui_request",
     "parse_irc_message_event",
     "parse_job_info",
+    "parse_last_maintenance",
     "parse_line_range",
     "parse_live_connect_result",
     "parse_live_end_event",
@@ -5182,6 +5308,8 @@ __all__ = [
     "parse_loop_condition",
     "parse_loop_limit_status",
     "parse_loop_status",
+    "parse_maintenance_disclosure",
+    "parse_maintenance_plan",
     "parse_manual_compaction_end_event",
     "parse_manual_compaction_start_event",
     "parse_message_end_event",

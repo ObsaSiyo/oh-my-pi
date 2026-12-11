@@ -22,6 +22,9 @@ import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
 import { jobRows } from "../../automation/observe-jobs-todos";
+import { type ContextFacts, decideContext } from "../../session/context-awareness";
+import { resolveCompactionMethodOrder } from "../../session/compaction";
+import { resolveModelCompactionSettings } from "../../session/model-compaction-threshold";
 import { sessionTokenDecision, sessionTokenUsage } from "../../budget/token-awareness";
 import { sessionBudgetSnapshot } from "../../budget/visibility";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
@@ -3549,6 +3552,52 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					return error(id, "schedule_cancel", `No scheduled prompt #${command.scheduleId}`);
 				}
 				return success(id, "schedule_cancel");
+			}
+
+			case "get_context_status": {
+				const { nextInputTokens = 0, maxOutputTokens } = command;
+				if (!Number.isFinite(nextInputTokens) || nextInputTokens < 0) {
+					return error(id, "get_context_status", "nextInputTokens must be a non-negative number");
+				}
+				if (maxOutputTokens !== undefined && (!Number.isFinite(maxOutputTokens) || maxOutputTokens < 0)) {
+					return error(id, "get_context_status", "maxOutputTokens must be a non-negative number");
+				}
+				const model = session.model;
+				const usage = session.getContextUsage();
+				const branch = session.sessionManager.getBranch();
+				const lastCompaction = branch.findLast(entry => entry.type === "compaction");
+				const settings = resolveModelCompactionSettings(session.settings, model);
+				const facts: ContextFacts = {
+					tokens: usage?.tokens,
+					measured: session.getContextBreakdown()?.anchored === true,
+					contextWindow: usage?.contextWindow ?? model?.contextWindow ?? 0,
+					nextInputTokens,
+					maxOutput: maxOutputTokens ?? model?.maxTokens ?? 0,
+					images: session.messages.some(
+						message =>
+							"content" in message &&
+							Array.isArray(message.content) &&
+							message.content.some((block: { type: string }) => block.type === "image"),
+					),
+					opaque: branch.some(entry => entry.type === "compaction" && entry.method === "remote"),
+				};
+				const { fit, plan } = decideContext(facts, {
+					methodOrder: resolveCompactionMethodOrder(settings.methodOrder),
+					notesRolloverUsable: session.agent.state.tools.length > 0,
+					nativeReplayCompatible: !model || !session.switchOverrunsNativeCompaction(model),
+				});
+				return success(id, "get_context_status", {
+					fit,
+					plan,
+					...(lastCompaction?.type === "compaction"
+						? {
+								lastMaintenance: {
+									method: lastCompaction.method ?? "unknown",
+									...(lastCompaction.tokensAfter !== undefined ? { tokensAfter: lastCompaction.tokensAfter } : {}),
+								},
+							}
+						: {}),
+				});
 			}
 
 			case "get_token_usage": {

@@ -705,6 +705,17 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_context_status",
+				"doc": "Projected next-turn context fit, uncertainty, the maintenance method the installed policy would choose with its disclosure and loss notes, and the last maintenance. Read-only: no compaction, pruning or reset runs.",
+				"params": "GetContextStatusParams",
+				"result": "ContextStatus",
+				"nullable": false,
+				"unwrap": null,
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_token_usage",
 				"doc": "Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts.",
 				"params": "GetTokenUsageParams",
@@ -4109,6 +4120,192 @@
 			"required": [
 				"usage"
 			]
+		},
+		"ContextUncertainty": {
+			"enum": [
+				"no-measurement",
+				"images",
+				"opaque-replay"
+			],
+			"type": "string"
+		},
+		"ContextFit": {
+			"type": "object",
+			"properties": {
+				"fits": {
+					"anyOf": [
+						{
+							"type": "boolean"
+						},
+						{
+							"type": "null"
+						}
+					],
+					"description": "`null`: not established (unknown or uncertain occupancy near the window)."
+				},
+				"occupancy": {
+					"enum": [
+						"measured",
+						"estimated",
+						"unknown"
+					],
+					"type": "string"
+				},
+				"currentTokens": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"projectedTokens": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"contextWindow": {
+					"type": "integer"
+				},
+				"headroom": {
+					"anyOf": [
+						{
+							"type": "number"
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"uncertainty": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/ContextUncertainty"
+					}
+				}
+			},
+			"required": [
+				"fits",
+				"occupancy",
+				"currentTokens",
+				"projectedTokens",
+				"contextWindow",
+				"headroom",
+				"uncertainty"
+			],
+			"description": "Projected next-turn fit; images and opaque replay data make occupancy an estimate."
+		},
+		"MaintenanceDisclosure": {
+			"type": "object",
+			"properties": {
+				"sendsTranscript": {
+					"type": "boolean",
+					"description": "Transcript content goes to a model or provider."
+				},
+				"modifiesJournal": {
+					"type": "boolean"
+				},
+				"dropsDetail": {
+					"type": "boolean"
+				},
+				"recoverable": {
+					"type": "boolean",
+					"description": "Original content can be read back afterwards."
+				},
+				"note": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"sendsTranscript",
+				"modifiesJournal",
+				"dropsDetail",
+				"recoverable",
+				"note"
+			]
+		},
+		"MaintenancePlan": {
+			"type": "object",
+			"properties": {
+				"action": {
+					"enum": [
+						"none",
+						"compact",
+						"stop"
+					],
+					"type": "string"
+				},
+				"reason": {
+					"type": "string"
+				},
+				"method": {
+					"enum": [
+						"remote",
+						"snapcompact",
+						"handoff",
+						"soft",
+						"spotlight",
+						"shake",
+						"smolscan"
+					],
+					"type": "string"
+				},
+				"requiresApproval": {
+					"type": "boolean"
+				},
+				"disclosure": {
+					"$ref": "#/$defs/MaintenanceDisclosure"
+				},
+				"recoverable": {
+					"type": "boolean"
+				}
+			},
+			"required": [
+				"action",
+				"reason"
+			]
+		},
+		"LastMaintenance": {
+			"type": "object",
+			"properties": {
+				"method": {
+					"type": "string",
+					"description": "Compaction method of the latest compaction on the branch, or `unknown` for legacy entries."
+				},
+				"tokensAfter": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"method"
+			]
+		},
+		"ContextStatus": {
+			"type": "object",
+			"properties": {
+				"fit": {
+					"$ref": "#/$defs/ContextFit"
+				},
+				"plan": {
+					"$ref": "#/$defs/MaintenancePlan",
+					"description": "What would run next; nothing runs until it is authorized."
+				},
+				"lastMaintenance": {
+					"$ref": "#/$defs/LastMaintenance"
+				}
+			},
+			"required": [
+				"fit",
+				"plan"
+			],
+			"description": "Context fit and the maintenance a next turn would need, beyond `contextUsage`."
 		},
 		"ScheduledPromptInfo": {
 			"type": "object",
@@ -8241,6 +8438,17 @@
 			"required": [
 				"command"
 			]
+		},
+		"GetContextStatusParams": {
+			"type": "object",
+			"properties": {
+				"nextInputTokens": {
+					"type": "number"
+				},
+				"maxOutputTokens": {
+					"type": "number"
+				}
+			}
 		},
 		"GetTokenUsageParams": {
 			"type": "object",

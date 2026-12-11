@@ -3799,6 +3799,91 @@ pub struct TokenUsageResult {
 	pub decision: Option<TokenDecision>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContextUncertainty {
+	#[serde(rename = "no-measurement")]
+	NoMeasurement,
+	#[serde(rename = "images")]
+	Images,
+	#[serde(rename = "opaque-replay")]
+	OpaqueReplay,
+}
+
+impl ContextUncertainty {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::NoMeasurement => "no-measurement",
+			Self::Images => "images",
+			Self::OpaqueReplay => "opaque-replay",
+		}
+	}
+}
+
+/// Projected next-turn fit; images and opaque replay data make occupancy an estimate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextFit {
+	/// `null`: not established (unknown or uncertain occupancy near the window).
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub fits: Option<bool>,
+	pub occupancy: ContextFitOccupancy,
+	#[serde(rename = "currentTokens", deserialize_with = "Deserialize::deserialize")]
+	pub current_tokens: Option<f64>,
+	#[serde(rename = "projectedTokens", deserialize_with = "Deserialize::deserialize")]
+	pub projected_tokens: Option<f64>,
+	#[serde(rename = "contextWindow")]
+	pub context_window: i64,
+	#[serde(deserialize_with = "Deserialize::deserialize")]
+	pub headroom: Option<f64>,
+	pub uncertainty: Vec<ContextUncertainty>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaintenanceDisclosure {
+	/// Transcript content goes to a model or provider.
+	#[serde(rename = "sendsTranscript")]
+	pub sends_transcript: bool,
+	#[serde(rename = "modifiesJournal")]
+	pub modifies_journal: bool,
+	#[serde(rename = "dropsDetail")]
+	pub drops_detail: bool,
+	/// Original content can be read back afterwards.
+	pub recoverable: bool,
+	pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaintenancePlan {
+	pub action: MaintenancePlanAction,
+	pub reason: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub method: Option<MaintenancePlanMethod>,
+	#[serde(rename = "requiresApproval", default, skip_serializing_if = "Option::is_none")]
+	pub requires_approval: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub disclosure: Option<MaintenanceDisclosure>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub recoverable: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastMaintenance {
+	/// Compaction method of the latest compaction on the branch, or `unknown` for legacy entries.
+	pub method: String,
+	#[serde(rename = "tokensAfter", default, skip_serializing_if = "Option::is_none")]
+	pub tokens_after: Option<f64>,
+}
+
+/// Context fit and the maintenance a next turn would need, beyond `contextUsage`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextStatus {
+	pub fit: ContextFit,
+	/// What would run next; nothing runs until it is authorized.
+	pub plan: MaintenancePlan,
+	#[serde(rename = "lastMaintenance", default, skip_serializing_if = "Option::is_none")]
+	pub last_maintenance: Option<LastMaintenance>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledPromptInfo {
 	pub id: f64,
@@ -6245,6 +6330,14 @@ pub struct BashParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetContextStatusParams {
+	#[serde(rename = "nextInputTokens", default, skip_serializing_if = "Option::is_none")]
+	pub next_input_tokens: Option<f64>,
+	#[serde(rename = "maxOutputTokens", default, skip_serializing_if = "Option::is_none")]
+	pub max_output_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GetTokenUsageParams {
 	#[serde(rename = "nextRequestTokens", default, skip_serializing_if = "Option::is_none")]
 	pub next_request_tokens: Option<f64>,
@@ -6937,6 +7030,81 @@ impl TokenDecisionDecision {
 		match self {
 			Self::Allowed => "allowed",
 			Self::Blocked => "blocked",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContextFitOccupancy {
+	#[serde(rename = "measured")]
+	Measured,
+	#[serde(rename = "estimated")]
+	Estimated,
+	#[serde(rename = "unknown")]
+	Unknown,
+}
+
+impl ContextFitOccupancy {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Measured => "measured",
+			Self::Estimated => "estimated",
+			Self::Unknown => "unknown",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MaintenancePlanAction {
+	#[serde(rename = "none")]
+	None,
+	#[serde(rename = "compact")]
+	Compact,
+	#[serde(rename = "stop")]
+	Stop,
+}
+
+impl MaintenancePlanAction {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::None => "none",
+			Self::Compact => "compact",
+			Self::Stop => "stop",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MaintenancePlanMethod {
+	#[serde(rename = "remote")]
+	Remote,
+	#[serde(rename = "snapcompact")]
+	Snapcompact,
+	#[serde(rename = "handoff")]
+	Handoff,
+	#[serde(rename = "soft")]
+	Soft,
+	#[serde(rename = "spotlight")]
+	Spotlight,
+	#[serde(rename = "shake")]
+	Shake,
+	#[serde(rename = "smolscan")]
+	Smolscan,
+}
+
+impl MaintenancePlanMethod {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Remote => "remote",
+			Self::Snapcompact => "snapcompact",
+			Self::Handoff => "handoff",
+			Self::Soft => "soft",
+			Self::Spotlight => "spotlight",
+			Self::Shake => "shake",
+			Self::Smolscan => "smolscan",
 		}
 	}
 }
@@ -8252,6 +8420,25 @@ impl Command for GetBudgetCommand {
 			None | Some(Value::Null) => Ok(None),
 			Some(value) => serde_json::from_value::<BudgetSnapshot>(value).map(Some),
 		}
+	}
+}
+
+/// Projected next-turn context fit, uncertainty, the maintenance method the installed policy would choose with its disclosure and loss notes, and the last maintenance. Read-only: no compaction, pruning or reset runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetContextStatusCommand {
+	#[serde(rename = "nextInputTokens", default, skip_serializing_if = "Option::is_none")]
+	pub next_input_tokens: Option<f64>,
+	#[serde(rename = "maxOutputTokens", default, skip_serializing_if = "Option::is_none")]
+	pub max_output_tokens: Option<f64>,
+}
+
+impl Command for GetContextStatusCommand {
+	const NAME: &'static str = "get_context_status";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = ContextStatus;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<ContextStatus>(data.unwrap_or_else(|| Value::Object(Map::new())))
 	}
 }
 

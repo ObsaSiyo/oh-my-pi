@@ -3926,6 +3926,232 @@ func (v *TokenUsageResult) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type ContextUncertainty string
+
+const (
+	ContextUncertaintyNoMeasurement ContextUncertainty = "no-measurement"
+	ContextUncertaintyImages        ContextUncertainty = "images"
+	ContextUncertaintyOpaqueReplay  ContextUncertainty = "opaque-replay"
+)
+
+func (v *ContextUncertainty) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "ContextUncertainty")
+	if err != nil {
+		return err
+	}
+	switch value := ContextUncertainty(s); value {
+	case ContextUncertaintyNoMeasurement, ContextUncertaintyImages, ContextUncertaintyOpaqueReplay:
+		*v = value
+		return nil
+	}
+	return unknownValue("ContextUncertainty", s)
+}
+
+// Projected next-turn fit; images and opaque replay data make occupancy an estimate.
+type ContextFit struct {
+	// `null`: not established (unknown or uncertain occupancy near the window).
+	Fits            *bool                `json:"fits"`
+	Occupancy       ContextFitOccupancy  `json:"occupancy"`
+	CurrentTokens   *float64             `json:"currentTokens"`
+	ProjectedTokens *float64             `json:"projectedTokens"`
+	ContextWindow   int64                `json:"contextWindow"`
+	Headroom        *float64             `json:"headroom"`
+	Uncertainty     []ContextUncertainty `json:"uncertainty"`
+}
+
+func (v *ContextFit) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ContextFit", v.decodeFrom)
+}
+
+func (v *ContextFit) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ContextFit
+	d := fieldDecoder{raw: raw, owner: "ContextFit"}
+	d.nullable("fits", &out.Fits)
+	d.required("occupancy", &out.Occupancy)
+	d.nullable("currentTokens", &out.CurrentTokens)
+	d.nullable("projectedTokens", &out.ProjectedTokens)
+	d.required("contextWindow", &out.ContextWindow)
+	d.nullable("headroom", &out.Headroom)
+	d.required("uncertainty", &out.Uncertainty)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type ContextFitOccupancy string
+
+const (
+	ContextFitOccupancyMeasured  ContextFitOccupancy = "measured"
+	ContextFitOccupancyEstimated ContextFitOccupancy = "estimated"
+	ContextFitOccupancyUnknown   ContextFitOccupancy = "unknown"
+)
+
+func (v *ContextFitOccupancy) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "ContextFitOccupancy")
+	if err != nil {
+		return err
+	}
+	switch value := ContextFitOccupancy(s); value {
+	case ContextFitOccupancyMeasured, ContextFitOccupancyEstimated, ContextFitOccupancyUnknown:
+		*v = value
+		return nil
+	}
+	return unknownValue("ContextFitOccupancy", s)
+}
+
+type MaintenanceDisclosure struct {
+	// Transcript content goes to a model or provider.
+	SendsTranscript bool `json:"sendsTranscript"`
+	ModifiesJournal bool `json:"modifiesJournal"`
+	DropsDetail     bool `json:"dropsDetail"`
+	// Original content can be read back afterwards.
+	Recoverable bool   `json:"recoverable"`
+	Note        string `json:"note"`
+}
+
+func (v *MaintenanceDisclosure) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "MaintenanceDisclosure", v.decodeFrom)
+}
+
+func (v *MaintenanceDisclosure) decodeFrom(raw map[string]json.RawMessage) error {
+	var out MaintenanceDisclosure
+	d := fieldDecoder{raw: raw, owner: "MaintenanceDisclosure"}
+	d.required("sendsTranscript", &out.SendsTranscript)
+	d.required("modifiesJournal", &out.ModifiesJournal)
+	d.required("dropsDetail", &out.DropsDetail)
+	d.required("recoverable", &out.Recoverable)
+	d.required("note", &out.Note)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type MaintenancePlan struct {
+	Action           MaintenancePlanAction  `json:"action"`
+	Reason           string                 `json:"reason"`
+	Method           *MaintenancePlanMethod `json:"method,omitempty"`
+	RequiresApproval *bool                  `json:"requiresApproval,omitempty"`
+	Disclosure       *MaintenanceDisclosure `json:"disclosure,omitempty"`
+	Recoverable      *bool                  `json:"recoverable,omitempty"`
+}
+
+func (v *MaintenancePlan) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "MaintenancePlan", v.decodeFrom)
+}
+
+func (v *MaintenancePlan) decodeFrom(raw map[string]json.RawMessage) error {
+	var out MaintenancePlan
+	d := fieldDecoder{raw: raw, owner: "MaintenancePlan"}
+	d.required("action", &out.Action)
+	d.required("reason", &out.Reason)
+	d.optional("method", &out.Method)
+	d.optional("requiresApproval", &out.RequiresApproval)
+	d.optional("disclosure", &out.Disclosure)
+	d.optional("recoverable", &out.Recoverable)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type MaintenancePlanAction string
+
+const (
+	MaintenancePlanActionNone    MaintenancePlanAction = "none"
+	MaintenancePlanActionCompact MaintenancePlanAction = "compact"
+	MaintenancePlanActionStop    MaintenancePlanAction = "stop"
+)
+
+func (v *MaintenancePlanAction) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "MaintenancePlanAction")
+	if err != nil {
+		return err
+	}
+	switch value := MaintenancePlanAction(s); value {
+	case MaintenancePlanActionNone, MaintenancePlanActionCompact, MaintenancePlanActionStop:
+		*v = value
+		return nil
+	}
+	return unknownValue("MaintenancePlanAction", s)
+}
+
+type MaintenancePlanMethod string
+
+const (
+	MaintenancePlanMethodRemote      MaintenancePlanMethod = "remote"
+	MaintenancePlanMethodSnapcompact MaintenancePlanMethod = "snapcompact"
+	MaintenancePlanMethodHandoff     MaintenancePlanMethod = "handoff"
+	MaintenancePlanMethodSoft        MaintenancePlanMethod = "soft"
+	MaintenancePlanMethodSpotlight   MaintenancePlanMethod = "spotlight"
+	MaintenancePlanMethodShake       MaintenancePlanMethod = "shake"
+	MaintenancePlanMethodSmolscan    MaintenancePlanMethod = "smolscan"
+)
+
+func (v *MaintenancePlanMethod) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "MaintenancePlanMethod")
+	if err != nil {
+		return err
+	}
+	switch value := MaintenancePlanMethod(s); value {
+	case MaintenancePlanMethodRemote, MaintenancePlanMethodSnapcompact, MaintenancePlanMethodHandoff, MaintenancePlanMethodSoft, MaintenancePlanMethodSpotlight, MaintenancePlanMethodShake, MaintenancePlanMethodSmolscan:
+		*v = value
+		return nil
+	}
+	return unknownValue("MaintenancePlanMethod", s)
+}
+
+type LastMaintenance struct {
+	// Compaction method of the latest compaction on the branch, or `unknown` for legacy entries.
+	Method      string   `json:"method"`
+	TokensAfter *float64 `json:"tokensAfter,omitempty"`
+}
+
+func (v *LastMaintenance) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "LastMaintenance", v.decodeFrom)
+}
+
+func (v *LastMaintenance) decodeFrom(raw map[string]json.RawMessage) error {
+	var out LastMaintenance
+	d := fieldDecoder{raw: raw, owner: "LastMaintenance"}
+	d.required("method", &out.Method)
+	d.optional("tokensAfter", &out.TokensAfter)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+// Context fit and the maintenance a next turn would need, beyond `contextUsage`.
+type ContextStatus struct {
+	Fit ContextFit `json:"fit"`
+	// What would run next; nothing runs until it is authorized.
+	Plan            MaintenancePlan  `json:"plan"`
+	LastMaintenance *LastMaintenance `json:"lastMaintenance,omitempty"`
+}
+
+func (v *ContextStatus) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "ContextStatus", v.decodeFrom)
+}
+
+func (v *ContextStatus) decodeFrom(raw map[string]json.RawMessage) error {
+	var out ContextStatus
+	d := fieldDecoder{raw: raw, owner: "ContextStatus"}
+	d.required("fit", &out.Fit)
+	d.required("plan", &out.Plan)
+	d.optional("lastMaintenance", &out.LastMaintenance)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type ScheduledPromptInfo struct {
 	ID   float64 `json:"id"`
 	Text string  `json:"text"`
@@ -9830,6 +10056,19 @@ func (c Commands) GetSessionStats(ctx context.Context) (SessionStats, error) {
 func (c Commands) GetBudget(ctx context.Context) (*BudgetSnapshot, error) {
 	var out *BudgetSnapshot
 	err := c.call(ctx, "get_budget", nil, 0, &out)
+	return out, err
+}
+
+// GetContextStatusCommand holds the parameters of "get_context_status".
+type GetContextStatusCommand struct {
+	NextInputTokens *float64 `json:"nextInputTokens,omitempty"`
+	MaxOutputTokens *float64 `json:"maxOutputTokens,omitempty"`
+}
+
+// GetContextStatus sends "get_context_status": Projected next-turn context fit, uncertainty, the maintenance method the installed policy would choose with its disclosure and loss notes, and the last maintenance. Read-only: no compaction, pruning or reset runs.
+func (c Commands) GetContextStatus(ctx context.Context, p GetContextStatusCommand) (ContextStatus, error) {
+	var out ContextStatus
+	err := c.call(ctx, "get_context_status", p, 0, &out)
 	return out, err
 }
 

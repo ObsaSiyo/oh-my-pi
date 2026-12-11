@@ -4,6 +4,8 @@
 
 ### Added
 
+- RPC `get_context_status` reports the projected next-turn context fit with its uncertainty, the maintenance method the configured order would choose (with disclosure and loss notes) and the last compaction, without running anything
+
 - RPC `get_token_usage` reports provider-measured tokens (reasoning and cache included, unreported fields unknown) and, for a `nextRequestTokens` estimate, an allowed/blocked decision under the token envelope
 
 - RPC `get_budget` gains per-channel/operation cost, warnings, exclusions and `remainingUncertain` in addition to its existing fields; it still returns `null` for unlinked sessions and keeps numeric `ceiling`/`remaining`

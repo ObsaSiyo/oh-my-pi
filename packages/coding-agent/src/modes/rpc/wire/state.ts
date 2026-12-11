@@ -448,6 +448,46 @@ export const stateDefs = {
 		usage: "TokenUsageReport",
 		"decision?": doc("TokenDecision", "Present when `nextRequestTokens` was given."),
 	},
+	ContextUncertainty: "'no-measurement' | 'images' | 'opaque-replay'",
+	ContextFit: doc(
+		{
+			fits: doc("boolean | null", "`null`: not established (unknown or uncertain occupancy near the window)."),
+			occupancy: "'measured' | 'estimated' | 'unknown'",
+			currentTokens: "number | null",
+			projectedTokens: "number | null",
+			contextWindow: "number.integer",
+			headroom: "number | null",
+			uncertainty: "ContextUncertainty[]",
+		},
+		"Projected next-turn fit; images and opaque replay data make occupancy an estimate.",
+	),
+	MaintenanceDisclosure: {
+		sendsTranscript: doc("boolean", "Transcript content goes to a model or provider."),
+		modifiesJournal: "boolean",
+		dropsDetail: "boolean",
+		recoverable: doc("boolean", "Original content can be read back afterwards."),
+		note: "string",
+	},
+	MaintenancePlan: {
+		action: "'none' | 'compact' | 'stop'",
+		reason: "string",
+		"method?": "'remote' | 'snapcompact' | 'handoff' | 'soft' | 'spotlight' | 'shake' | 'smolscan'",
+		"requiresApproval?": "boolean",
+		"disclosure?": "MaintenanceDisclosure",
+		"recoverable?": "boolean",
+	},
+	LastMaintenance: {
+		method: doc("string", "Compaction method of the latest compaction on the branch, or `unknown` for legacy entries."),
+		"tokensAfter?": "number",
+	},
+	ContextStatus: doc(
+		{
+			fit: "ContextFit",
+			plan: doc("MaintenancePlan", "What would run next; nothing runs until it is authorized."),
+			"lastMaintenance?": "LastMaintenance",
+		},
+		"Context fit and the maintenance a next turn would need, beyond `contextUsage`.",
+	),
 	ScheduledPromptInfo: { id: "number", text: "string", dueAt: doc("number", "Epoch milliseconds.") },
 	SpendTotals: doc({ cost: "number", tokens: "number" }, "Dollars and tokens (input + output + cache write)."),
 	SessionStats: {

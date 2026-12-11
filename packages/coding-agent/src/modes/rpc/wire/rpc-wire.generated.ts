@@ -887,6 +887,53 @@ export interface TokenUsageResult {
 	decision?: TokenDecision;
 }
 
+export type ContextUncertainty = "no-measurement" | "images" | "opaque-replay";
+
+/** Projected next-turn fit; images and opaque replay data make occupancy an estimate. */
+export interface ContextFit {
+	/** `null`: not established (unknown or uncertain occupancy near the window). */
+	fits: boolean | null;
+	occupancy: "measured" | "estimated" | "unknown";
+	currentTokens: number | null;
+	projectedTokens: number | null;
+	contextWindow: number;
+	headroom: number | null;
+	uncertainty: ContextUncertainty[];
+}
+
+export interface MaintenanceDisclosure {
+	/** Transcript content goes to a model or provider. */
+	sendsTranscript: boolean;
+	modifiesJournal: boolean;
+	dropsDetail: boolean;
+	/** Original content can be read back afterwards. */
+	recoverable: boolean;
+	note: string;
+}
+
+export interface MaintenancePlan {
+	action: "none" | "compact" | "stop";
+	reason: string;
+	method?: "remote" | "snapcompact" | "handoff" | "soft" | "spotlight" | "shake" | "smolscan";
+	requiresApproval?: boolean;
+	disclosure?: MaintenanceDisclosure;
+	recoverable?: boolean;
+}
+
+export interface LastMaintenance {
+	/** Compaction method of the latest compaction on the branch, or `unknown` for legacy entries. */
+	method: string;
+	tokensAfter?: number;
+}
+
+/** Context fit and the maintenance a next turn would need, beyond `contextUsage`. */
+export interface ContextStatus {
+	fit: ContextFit;
+	/** What would run next; nothing runs until it is authorized. */
+	plan: MaintenancePlan;
+	lastMaintenance?: LastMaintenance;
+}
+
 export interface ScheduledPromptInfo {
 	id: number;
 	text: string;
@@ -2173,6 +2220,11 @@ export interface BashParams {
 	excludeFromContext?: boolean;
 }
 
+export interface GetContextStatusParams {
+	nextInputTokens?: number;
+	maxOutputTokens?: number;
+}
+
 export interface GetTokenUsageParams {
 	nextRequestTokens?: number;
 }
@@ -2394,6 +2446,7 @@ export interface RpcWireCommands {
 	abort_bash: { params: undefined; result: undefined };
 	get_session_stats: { params: undefined; result: SessionStats };
 	get_budget: { params: undefined; result: BudgetSnapshot | null };
+	get_context_status: { params: GetContextStatusParams; result: ContextStatus };
 	get_token_usage: { params: GetTokenUsageParams; result: TokenUsageResult };
 	get_session_lease: { params: GetSessionLeaseParams; result: GetSessionLeaseResult };
 	schedule_list: { params: undefined; result: ScheduleListResult };

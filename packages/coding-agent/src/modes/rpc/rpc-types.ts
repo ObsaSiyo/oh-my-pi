@@ -16,8 +16,16 @@ import type {
 	ThinkingContent,
 	ToolExample,
 } from "@oh-my-pi/pi-ai";
+import type { ContextFit, MaintenancePlan } from "../../session/context-awareness";
 import type { TokenDecision, TokenUsageReport } from "../../budget/token-awareness";
 import type { BudgetSnapshot } from "../../budget/visibility";
+
+/** `get_context_status` result. */
+export interface ContextStatus {
+	fit: ContextFit;
+	plan: MaintenancePlan;
+	lastMaintenance?: { method: string; tokensAfter?: number };
+}
 
 /** `get_token_usage` result. */
 export interface TokenUsageResult {
@@ -178,6 +186,7 @@ export type RpcCommand =
 	| { id?: string; type: "get_session_stats" }
 	| { id?: string; type: "get_budget" }
 	| { id?: string; type: "get_token_usage"; nextRequestTokens?: number }
+	| { id?: string; type: "get_context_status"; nextInputTokens?: number; maxOutputTokens?: number }
 	| { id?: string; type: "get_session_lease"; sessionIds: string[] }
 	| { id?: string; type: "schedule_list" }
 	| { id?: string; type: "schedule_add"; prompt: string; when: string }
@@ -699,6 +708,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "get_session_stats"; success: true; data: SessionStats }
 	| { id?: string; type: "response"; command: "get_budget"; success: true; data: BudgetSnapshot | null }
 	| { id?: string; type: "response"; command: "get_token_usage"; success: true; data: TokenUsageResult }
+	| { id?: string; type: "response"; command: "get_context_status"; success: true; data: ContextStatus }
 	| { id?: string; type: "response"; command: "get_session_lease"; success: true; data: SessionLeaseReport }
 	| {
 			id?: string;

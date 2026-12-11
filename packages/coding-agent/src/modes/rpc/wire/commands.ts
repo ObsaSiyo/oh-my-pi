@@ -359,6 +359,12 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		nullable: true,
 	},
 	{
+		name: "get_context_status",
+		doc: "Projected next-turn context fit, uncertainty, the maintenance method the installed policy would choose with its disclosure and loss notes, and the last maintenance. Read-only: no compaction, pruning or reset runs.",
+		params: { "nextInputTokens?": "number", "maxOutputTokens?": "number" },
+		result: "ContextStatus",
+	},
+	{
 		name: "get_token_usage",
 		doc: "Provider-reported tokens of the session (or its linked workflow), separate from estimates. With `nextRequestTokens`, also whether such a request may proceed under a token envelope; never switches models or accounts.",
 		params: { "nextRequestTokens?": "number" },
