@@ -1,4 +1,5 @@
 export * from "./deferred";
+export * from "./durable-bots";
 export * from "./jobs";
 export * from "./model-cycle";
 export * from "./pending-shell";

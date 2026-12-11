@@ -485,6 +485,13 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		handleTui: handleAutomationTui,
 	},
 	{
+		name: "bots",
+		icon: "host",
+		description: "Show durable bots, or one bot's journal, todos, subagents, runs and approvals",
+		allowArgs: true,
+		handleTui: thenClear((ctx, command) => ctx.showDurableBots(command.args)),
+	},
+	{
 		name: "todo",
 		icon: "todo",
 		description: "View or modify the agent's todo list",

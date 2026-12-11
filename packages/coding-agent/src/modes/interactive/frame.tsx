@@ -35,6 +35,8 @@ import { Composer, ComposerChips } from "../../ui/composer";
 import {
 	DeferredCommand,
 	DeferredCommandModel,
+	DurableBotsHud,
+	DurableBotsHudModel,
 	EditorGap,
 	HookWidgets,
 	HookWidgetsModel,
@@ -245,6 +247,7 @@ export class AppFrame {
 			),
 			todo,
 			subagents: new SubagentHudModel(),
+			durableBots: new DurableBotsHudModel(),
 			queue: new QueueModel(),
 			modelCycle: new ModelCycleModel(),
 			widgets: new HookWidgetsModel(),
@@ -601,6 +604,7 @@ export class AppFrame {
 		dock.slot("pendingMessages").set(() => <QueuedMessages model={hud.queue} />);
 		dock.slot("todo").set(() => <TodoHud model={hud.todo} />);
 		dock.slot("subagents").set(() => <SubagentHud model={hud.subagents} />);
+		dock.slot("durableBots").set(() => <DurableBotsHud model={hud.durableBots} />);
 		dock.slot("modelCycle").set(() => <ModelCycleTrack model={hud.modelCycle} />);
 		dock.slot("deferredCommand").set(() => <DeferredCommand model={hud.deferred} />);
 		dock.slot("progress").set(() => <ProgressHud model={hud.progress} />);

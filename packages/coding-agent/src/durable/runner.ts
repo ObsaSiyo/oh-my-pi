@@ -49,6 +49,7 @@ import {
 	type InboxItem,
 	type WakeRecord,
 } from "./types";
+import { type RunUsage, usageDelta, usageFromStats } from "./usage";
 import { openWakeQueue } from "./wakes";
 
 export const DEFAULT_CONCURRENCY = 2;
@@ -162,6 +163,10 @@ interface Run {
 	requestId: string;
 	ended: boolean;
 	result: PromiseWithResolvers<RunOutcome>;
+	/** Tokens and cost of this run, and the session's cumulative total at its end. */
+	usage?: { run: RunUsage; session: RunUsage };
+	/** The run's final assistant text, one bounded line. */
+	summary?: string;
 }
 
 interface Session {
@@ -171,6 +176,10 @@ interface Session {
 	idleTimer?: unknown;
 	ui: AbortController;
 	stateRequest?: string;
+	/** Pending `get_session_stats`: `baseline` at spawn, `end` after a run's `agent_end`. */
+	statsRequest?: { id: string; purpose: "baseline" | "end" };
+	/** The session's cumulative usage at spawn or the last run's end; absent for an adopted child. */
+	statsBaseline?: RunUsage;
 	/** requestId of the wake whose `queue_prompt` awaits the endpoint's answer. */
 	delivering?: string;
 	closed: boolean;
@@ -295,6 +304,7 @@ export class Supervisor {
 		}
 		if (!session) {
 			session = this.#attach(bot.id, this.#deps.spawn(await this.#spawnSpec(bot)));
+			this.#requestStats(session, "baseline");
 			send(session, { id: `automation-${++this.#seq}`, type: "set_automation", enabled: true });
 		}
 		const run = newRun(wake.id, wake.requestId);
@@ -404,8 +414,32 @@ export class Supervisor {
 		return session;
 	}
 
+	#requestStats(session: Session, purpose: "baseline" | "end"): void {
+		session.statsRequest = { id: `stats-${++this.#seq}`, purpose };
+		send(session, { id: session.statsRequest.id, type: "get_session_stats" });
+	}
+
+	#requestState(session: Session): void {
+		session.stateRequest = `state-${++this.#seq}`;
+		send(session, { id: session.stateRequest, type: "get_state" });
+	}
+
 	async #onFrame(session: Session, frame: Frame): Promise<void> {
 		const run = session.run;
+		if (frame.type === "response" && frame.id !== undefined && frame.id === session.statsRequest?.id) {
+			const { purpose } = session.statsRequest;
+			session.statsRequest = undefined;
+			const current = frame.success === false ? undefined : usageFromStats(frame.data);
+			if (purpose === "baseline") session.statsBaseline ??= current;
+			else {
+				// Without a baseline (adopted child) the run's share is unknown: record none.
+				if (current && session.statsBaseline && run)
+					run.usage = { run: usageDelta(current, session.statsBaseline), session: current };
+				if (current) session.statsBaseline = current;
+				if (run?.ended) this.#requestState(session);
+			}
+			return;
+		}
 		if (frame.type === "response") {
 			if (frame.id !== undefined && frame.id === session.stateRequest) {
 				session.stateRequest = undefined;
@@ -418,8 +452,10 @@ export class Supervisor {
 		if (frame.type === "agent_end" && frame.willContinue !== true) {
 			if (!run || run.ended) return;
 			run.ended = true;
-			session.stateRequest = `state-${++this.#seq}`;
-			send(session, { id: session.stateRequest, type: "get_state" });
+			const summary = lastAssistantText(frame.messages);
+			if (summary) run.summary = summary;
+			// Usage first, then state (whose reply settles the run).
+			this.#requestStats(session, "end");
 			return;
 		}
 		if (frame.type === "extension_ui_request" && typeof frame.id === "string") {
@@ -504,6 +540,8 @@ export class Supervisor {
 			status: outcome.status,
 			...(outcome.error ? { error: outcome.error } : {}),
 			...(retryAt !== undefined ? { retryAt } : {}),
+			...(run.usage ? { usage: run.usage.run, sessionUsage: run.usage.session } : {}),
+			...(run.summary ? { summary: run.summary } : {}),
 		});
 		const bot = await this.#updateBot(session.botId, {
 			state: "idle",
@@ -688,6 +726,25 @@ function pickIndex(options: string[], recommended: unknown): number {
 		return recommended;
 	const labelled = options.findIndex(o => /recommended/i.test(o));
 	return labelled >= 0 ? labelled : 0;
+}
+
+const SUMMARY_CHARS = 500;
+
+/** The last assistant message's text in an `agent_end` frame, on one bounded line. */
+function lastAssistantText(messages: unknown): string | undefined {
+	if (!Array.isArray(messages)) return undefined;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const m = messages[i];
+		if (!isRecord(m) || m.role !== "assistant") continue;
+		const parts = Array.isArray(m.content) ? m.content : [m.content];
+		const text = parts
+			.map(p => (typeof p === "string" ? p : isRecord(p) && p.type === "text" ? String(p.text ?? "") : ""))
+			.join(" ")
+			.replace(/\s+/g, " ")
+			.trim();
+		if (text) return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS - 1)}…` : text;
+	}
+	return undefined;
 }
 
 function isRevisionConflict(error: unknown): boolean {

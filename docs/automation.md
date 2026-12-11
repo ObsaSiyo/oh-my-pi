@@ -372,7 +372,11 @@ omp automation events --bot reviewer
 omp automation events --follow --bot reviewer
 ```
 
-`bots` lists each bot with its state, next wake, budget and last result. `events --bot` reads the running bot's session journal, the same [events](#events) any session publishes; bot-level events (`wake_due`, `wake_delivered`, `wake_missed`, `run_start`, `run_end`, `takeover`, `handback`, `handoff_in`, `handoff_out`, `memory_write`, `artifact`, `budget_pause`, `budget_stop`, `interrupted`, `approval_open`, `approval_end`) appear there with `botId` in their ids. A bot that is not running has no live session; use `audit` for its history.
+`bots` lists each bot with its state, next wake, budget, cumulative cost and tokens, and last result; `bots --json` includes the totals under `usage`. Every `run_end` records the run's tokens (input, output, cache read/write, total) and cost from the bot session's own stats as `usage`, plus the session's running total as `sessionUsage`; a bot's totals are the sum of its journaled `run_end` usage. `events --bot` reads the running bot's session journal, the same [events](#events) any session publishes; bot-level events (`wake_due`, `wake_delivered`, `wake_missed`, `run_start`, `run_end`, `takeover`, `handback`, `handoff_in`, `handoff_out`, `memory_write`, `artifact`, `budget_pause`, `budget_stop`, `interrupted`, `approval_open`, `approval_end`) appear there with `botId` in their ids. A bot that is not running has no live session; use `audit` for its history.
+
+#### Durable bots panel
+
+While any bot exists, the interactive TUI shows a **Durable bots** section under the Subagents one: `Durable bots · N running`, then one row per bot with its state icon, the current run's elapsed time, tokens and cost, its cumulative cost against its budget envelope (`$0.42 / $5.00`), todo progress (`3/7 todos`), active subagents, pending approvals and next wake, with its current activity or last result on a second line. Running bots are read live from their automation endpoint (`status`). The list folds to its header when every bot is idle and quiet for 10 minutes; with no bots it draws nothing and costs one directory read every 5 seconds. Click a bot, or run `/bots <name>`, for its detail: recent journal events, todos, subagents, run history with cost and tokens, last result and pending approvals. `/bots` alone lists every bot.
 
 ### HTTP adapter
 

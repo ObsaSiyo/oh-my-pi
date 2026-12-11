@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { botUsageTotals } from "../../src/durable/usage";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -38,7 +39,7 @@ beforeEach(async () => {
 		botsRoot: root,
 		getBot: id => store.get(id),
 		listBots: () => store.list(),
-		status: async id => ({ id, name: "a", state: "idle" }),
+		status: async id => ({ id, name: "a", state: "idle", usage: botUsageTotals([]) }),
 		enqueueWake: (id, input) => queue.enqueueWake(id, input),
 		pending: id => pending(id, { root }),
 		decide: (id, approve, by) => decide(id, approve, by, { root }),
@@ -153,7 +154,13 @@ describe("requests", () => {
 
 	it("redacts secrets in responses", async () => {
 		const { token } = await addToken(root, { label: "phone", bots: [a], ops: ["status"] });
-		deps.status = async id => ({ id, name: "a", state: "idle", lastResult: { ts: 1, data: { apiKey: "sk-live" } } });
+		deps.status = async id => ({
+			id,
+			name: "a",
+			state: "idle",
+			usage: botUsageTotals([]),
+			lastResult: { ts: 1, data: { apiKey: "sk-live" } },
+		});
 		const res = await call(createAdapterHandler(deps), "GET", `/bots/${a}/status`, token);
 		expect(await res.text()).not.toContain("sk-live");
 	});

@@ -287,6 +287,29 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
+	it("records the run's tokens and cost from the session stats on run_end", async () => {
+		const step = { input: 1000, output: 200, cacheRead: 300, cacheWrite: 50, cost: 0.25 };
+		const h = harness("ok", {
+			env: { FAKE_RPC_STATS: JSON.stringify({ base: { ...step, cost: 1 }, step }) },
+		});
+		h.bots.set("b1", bot("b1"));
+		wake(h, "b1", "req-u1");
+		const sup = new Supervisor(h.deps);
+		const [first] = await sup.tick();
+		expect((await first.done).status).toBe("completed");
+		wake(h, "b1", "req-u2");
+		const [second] = await sup.tick();
+		expect((await second.done).status).toBe("completed");
+		const ends = h.events.filter(e => e.type === "run_end");
+		// The resumed session's prior spend (base) is not charged to either run.
+		const run = { input: 1000, output: 200, cacheRead: 300, cacheWrite: 50, total: 1550, cost: 0.25 };
+		expect(ends.map(e => e.data.usage)).toEqual([run, run]);
+		expect(ends[1].data.sessionUsage).toMatchObject({ input: 3000, cost: 1.5 });
+		expect(ends[0].data.summary).toBe("done do req-u1");
+		killAll(h);
+		await sup.stop("test");
+	});
+
 	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
 		const h = harness("ok");
 		h.deps.memory = async () => "## Memory\n- [note] prefers small PRs";

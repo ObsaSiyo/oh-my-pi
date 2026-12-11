@@ -58,6 +58,7 @@ import type { TodoItem, TodoPhase } from "../tools/details/todo";
 import type { Composer } from "../ui/composer";
 import type {
 	DeferredCommandModel,
+	DurableBotsHudModel,
 	HookWidgetsModel,
 	HudPillsModel,
 	JobLinesModel,
@@ -170,6 +171,8 @@ export interface DockModels {
 	readonly todo: TodoHudModel;
 	/** `subagents` slot: running agents. `onFocus`/`onToggle` are wired by the interactive mode. */
 	readonly subagents: SubagentHudModel;
+	/** `durableBots` slot: durable bots. Fed by the interactive mode; `onFocus` opens a bot's drill-down. */
+	readonly durableBots: DurableBotsHudModel;
 	/** `pendingMessages` slot: steering / follow-up queue. Fed through {@link InteractiveModeContext.updatePendingMessagesDisplay}. */
 	readonly queue: QueueModel;
 	/** `modelCycle` slot: the ctrl+p role track. Fed through {@link InteractiveModeContext.showModelCycleTrack}. */
@@ -1175,6 +1178,8 @@ export interface InteractiveModeContext {
 	showCommandReport(options: { title: string; head?: TspText; body: () => JSXNode }): void;
 	/** The jobs sheet (the jobs pill's), on job `selected` when it lists it. */
 	showJobsSheet(selected?: string): void;
+	/** Durable bots: `query` (a bot id or name) opens its drill-down report; empty lists every bot. */
+	showDurableBots(query?: string): Promise<void>;
 	/** On a native host with the tray: open the Tape (the fleet over time); false elsewhere. */
 	openFleetTape(): boolean;
 	/** Clear the docked command report; false when none was shown (Esc falls through). */

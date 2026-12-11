@@ -469,8 +469,13 @@ import type { TurnAct } from "../session/transcript/transcript-actions";
 import type { Composer } from "../ui/composer";
 import type { DialogVim } from "../ui/composer/vim-editor";
 import { enabledMagicKeywords } from "../ui/composer/magic-keywords";
+import { anyBots, defaultBotPanelDeps, loadBotDetail, loadBotPanel } from "../durable/panel";
+import { reportTextView } from "./controllers/command-views";
+import { durableBotDetailText, durableBotsListText } from "./view-model/overlays/durable-bot-detail";
 import {
+	DurableBotsFeed,
 	deferredMaxRows,
+	durableBotLine,
 	jobLines,
 	sameJobLines,
 	subagentEntries,
@@ -1902,6 +1907,17 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.hud.jobs.onOpen = id => this.showJobsSheet(id);
 		this.hud.subagents.onFocus = id => this.#focusSubagentFromHud(id);
 		this.hud.subagents.onToggle = () => this.#togglePinnedHudExpanded();
+		this.hud.durableBots.onFocus = id =>
+			this.showDurableBots(id).catch((error: unknown) => this.showError(errorMessage(error)));
+		this.hud.durableBots.onToggle = () => this.hud.durableBots.expanded.set(!this.hud.durableBots.expanded.peek());
+		const botDeps = defaultBotPanelDeps();
+		const botsFeed = new DurableBotsFeed(this.hud.durableBots, {
+			root: botDeps.root,
+			anyBots,
+			load: () => loadBotPanel(botDeps),
+		});
+		botsFeed.start();
+		this.#eventBusUnsubscribers.push(() => botsFeed.dispose());
 		this.hud.queue.onEdit = () => this.handleDequeue();
 
 		this.#display.toolActivity.set(cfgDisplayToolActivity.get(settings));
@@ -7129,6 +7145,31 @@ export class InteractiveMode implements InteractiveModeContext {
 	#sheetJobIds(session: AgentViewSession): string[] {
 		const tree = session.getAsyncJobTree();
 		return tree ? [...tree.running, ...tree.recent].map(job => job.id) : [];
+	}
+
+	async showDurableBots(query?: string): Promise<void> {
+		const deps = defaultBotPanelDeps();
+		const now = deps.now();
+		const rows = await loadBotPanel(deps);
+		const wanted = query?.trim();
+		if (!wanted) {
+			this.showCommandReport({
+				title: "Durable bots",
+				body: () => reportTextView(durableBotsListText(currentTheme(), rows, now)),
+			});
+			return;
+		}
+		const lower = wanted.toLowerCase();
+		const row = rows.find(r => r.id === wanted) ?? rows.find(r => r.name.toLowerCase() === lower);
+		const detail = row && (await loadBotDetail(deps, row.id));
+		if (!detail) {
+			this.showWarning(`No durable bot named ${durableBotLine(wanted)}.`);
+			return;
+		}
+		this.showCommandReport({
+			title: `Durable bot · ${durableBotLine(detail.row.name)}`,
+			body: () => reportTextView(durableBotDetailText(currentTheme(), detail, now)),
+		});
 	}
 
 	/**

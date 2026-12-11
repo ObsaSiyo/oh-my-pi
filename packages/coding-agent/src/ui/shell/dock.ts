@@ -17,6 +17,8 @@ export type DockSlot =
 	| "pendingMessages"
 	| "todo"
 	| "subagents"
+	/** Durable bots: one row per bot, its run, cost and budget. */
+	| "durableBots"
 	| "btw"
 	/** A docked command report (`/changelog`, …); Esc clears it. */
 	| "report"
@@ -52,6 +54,7 @@ export const TERMINAL_DOCK: readonly DockSlot[] = [
 	"pendingMessages",
 	"todo",
 	"subagents",
+	"durableBots",
 	"btw",
 	"report",
 	"omfg",

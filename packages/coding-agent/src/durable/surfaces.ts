@@ -2,9 +2,11 @@
  * Activity surfaces (D13): one status row per bot (state, next wake, budget, last result), the
  * last result read from the bot-tagged automation journal.
  */
+import { formatNumber } from "@oh-my-pi/pi-utils";
 import type { BudgetSnapshot } from "../budget/visibility";
 import { nextCronFire } from "./routines";
 import type { BotEvent, BotId, BotRecord, BotState, RoutineRecord, WakeRecord } from "./types";
+import { type BotUsageTotals, botUsageTotals } from "./usage";
 
 export interface SurfaceDeps {
 	listBots(): Promise<BotRecord[]>;
@@ -23,16 +25,19 @@ export interface StatusRow {
 	nextWakeAt?: number;
 	budget?: { workflowId: string; unit: string | null; ceiling: number; remaining: number; status: string };
 	lastResult?: { ts: number; data: Record<string, unknown> };
+	/** Cumulative tokens and cost of the bot's runs in the scanned journal. */
+	usage: BotUsageTotals;
 }
 
-/** How far back each bot's journal is scanned for its last `run_end`. */
-const LAST_RESULT_SCAN = 200;
+/** How far back each bot's journal is scanned for its last `run_end` and usage totals. */
+const JOURNAL_SCAN = 2000;
 
 export async function statusRows(deps: SurfaceDeps): Promise<StatusRow[]> {
 	const bots = await deps.listBots();
 	return Promise.all(
 		bots.map(async bot => {
-			const row: StatusRow = { id: bot.id, name: bot.name, state: bot.state };
+			const events = await deps.readEvents(bot.id, JOURNAL_SCAN);
+			const row: StatusRow = { id: bot.id, name: bot.name, state: bot.state, usage: botUsageTotals(events) };
 			let next: number | undefined;
 			for (const w of await deps.pendingWakes(bot.id))
 				if (w.status === "pending" && (next === undefined || w.dueAt < next)) next = w.dueAt;
@@ -49,7 +54,6 @@ export async function statusRows(deps: SurfaceDeps): Promise<StatusRow[]> {
 					status: s.status,
 				};
 			}
-			const events = await deps.readEvents(bot.id, LAST_RESULT_SCAN);
 			for (let i = events.length - 1; i >= 0; i--) {
 				if (events[i].type === "run_end") {
 					row.lastResult = { ts: events[i].ts, data: events[i].data };
@@ -67,6 +71,7 @@ export function formatStatusRow(r: StatusRow): string {
 	parts.push(
 		r.budget ? `budget: ${r.budget.remaining}/${r.budget.ceiling} ${r.budget.unit ?? ""}`.trim() : "budget: -",
 	);
+	parts.push(`cost: $${r.usage.cost.toFixed(2)}`, `tokens: ${formatNumber(r.usage.total)}`);
 	if (r.lastResult) parts.push(`last: ${JSON.stringify(r.lastResult.data).slice(0, 80)}`);
 	return parts.join("  ");
 }

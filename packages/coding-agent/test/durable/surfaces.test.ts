@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { appendBotEvent, openBotStore, readBotEvents, setBotsRoot } from "../../src/durable/store";
-import { nextRoutineFire, statusRows, type SurfaceDeps } from "../../src/durable/surfaces";
+import { formatStatusRow, nextRoutineFire, statusRows, type SurfaceDeps } from "../../src/durable/surfaces";
 import { openWakeQueue } from "../../src/durable/wakes";
 
 let tmp: string;
@@ -60,6 +60,34 @@ describe("status rows", () => {
 		const rb = rows.find(r => r.id === b)!;
 		expect(rb.nextWakeAt).toBeUndefined();
 		expect(rb.budget).toBeUndefined();
+	});
+});
+
+describe("bot usage from the journal", () => {
+	it("sums every recorded run_end usage into the row and the CLI line", async () => {
+		const u = (input: number, cost: number) => ({
+			input,
+			output: 10,
+			cacheRead: 0,
+			cacheWrite: 0,
+			total: input + 10,
+			cost,
+		});
+		await appendBotEvent(a, "run_end", { status: "completed", usage: u(100, 0.12) }, { root, now: () => 10 });
+		await appendBotEvent(a, "run_end", { status: "failed", error: "boom" }, { root, now: () => 20 });
+		await appendBotEvent(a, "run_end", { status: "completed", usage: u(900, 0.3) }, { root, now: () => 30 });
+		const ra = (await statusRows(deps)).find(r => r.id === a)!;
+		expect(ra.usage).toEqual({
+			runs: 2,
+			input: 1000,
+			output: 20,
+			cacheRead: 0,
+			cacheWrite: 0,
+			total: 1020,
+			cost: 0.42,
+		});
+		expect(formatStatusRow(ra)).toContain("cost: $0.42  tokens: 1K");
+		expect((await statusRows(deps)).find(r => r.id === b)!.usage.runs).toBe(0);
 	});
 });
 

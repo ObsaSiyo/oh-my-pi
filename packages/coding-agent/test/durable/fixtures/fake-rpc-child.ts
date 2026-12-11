@@ -12,6 +12,8 @@
  * `queue_prompt` with FAKE_ENDPOINT_ERROR when set.
  * Every received line is appended to FAKE_RPC_LOG; args go first as `{"argv": [...]}`; a prompt
  * the endpoint queued is logged as `{"type":"queued_prompt", requestId, prompt}`.
+ * `get_session_stats` answers cumulative usage: FAKE_RPC_STATS `{base, step}` (tokens + cost), the
+ * base plus one step per prompt run; zeros when unset.
  */
 import * as fs from "node:fs";
 
@@ -22,6 +24,32 @@ const record = (value: unknown) => log && fs.appendFileSync(log, `${JSON.stringi
 const emit = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 record({ argv: process.argv.slice(2), cwd: process.cwd(), botId: process.env.OMP_BOT_ID });
 
+interface FakeUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+}
+const zero: FakeUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+const statsSpec = JSON.parse(process.env.FAKE_RPC_STATS ?? "{}") as { base?: FakeUsage; step?: FakeUsage };
+let runs = 0;
+function sessionStats() {
+	const base = statsSpec.base ?? zero;
+	const step = statsSpec.step ?? zero;
+	const at = (k: keyof FakeUsage) => base[k] + step[k] * runs;
+	const tokens = {
+		input: at("input"),
+		output: at("output"),
+		cacheRead: at("cacheRead"),
+		cacheWrite: at("cacheWrite"),
+	};
+	return {
+		tokens: { ...tokens, reasoning: 0, total: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite },
+		cost: at("cost"),
+	};
+}
+
 let enabled = false;
 let pendingPrompt: string | undefined;
 let autoConfirm: ((confirmed: boolean) => void) | undefined;
@@ -30,7 +58,12 @@ const answered = new Map<string, Promise<unknown>>();
 function runPrompt(requestId: string, prompt: string): void {
 	record({ type: "queued_prompt", requestId, prompt });
 	pendingPrompt = requestId;
-	if (mode === "ok" || mode === "endpoint-confirm") emit({ type: "agent_end", messages: [] });
+	runs++;
+	if (mode === "ok" || mode === "endpoint-confirm")
+		emit({
+			type: "agent_end",
+			messages: [{ role: "assistant", content: [{ type: "text", text: `done ${prompt}` }] }],
+		});
 	else if (mode === "crash") process.exit(3);
 	else if (mode === "confirm")
 		emit({ type: "extension_ui_request", id: "ui-1", method: "confirm", title: "Push?", message: "git push" });
@@ -92,6 +125,8 @@ for await (const chunk of Bun.stdin.stream()) {
 			} else emit({ type: "agent_end", messages: [], confirmed: msg.confirmed });
 		} else if (msg.type === "test_release" && pendingPrompt) {
 			emit({ type: "agent_end", messages: [] });
+		} else if (msg.type === "get_session_stats") {
+			emit({ id: msg.id, type: "response", command: "get_session_stats", success: true, data: sessionStats() });
 		} else if (msg.type === "get_state") {
 			emit({
 				id: msg.id,

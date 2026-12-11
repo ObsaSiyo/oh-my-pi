@@ -10,6 +10,7 @@
 - Trace capture records request and response bodies of subagents on worker threads too
 - Workflow budgets: `/budget create|raise|close|show` sets an owner-approved spending envelope shared by a session, its subagents, scheduled prompts and loops; raising always needs a fresh approval. Admission refuses turns once the envelope is used up, unknown or the model price is unknown, and stops schedules and loops as `stopped` rather than completed. Spend is shown in the status line, `omp automation` status, RPC `get_budget` and endpoint ops `budget_show`/`budget_raise`. See `docs/budgets.md`
 - Bots (unattended automation) in `omp automation`: named agents with their own worktree, memory, versioned artifacts, wakes and approved routines (interval, cron, file, git push, webhook, message), run by a local supervisor (`omp automation serve`, `--daemon`, launchd `install`) that delivers wakes through the automation endpoint, with inbox items in `omp automation approvals`, budget pauses, takeover/handback, handoffs and groups, `agent://<bot>` over IRC, `bots`, `--bot <name>` on session actions (e.g. `events --follow --bot`), bot events in the automation journal, audit export and an opt-in token-scoped HTTP adapter on 127.0.0.1. See `docs/automation.md`
+- Durable bots section in the interactive TUI (state, run time, tokens, cost against the budget, todos, subagents, next wake, activity) with a per-bot detail from a click or `/bots <name>`; bot runs now record their tokens and cost, shown in `omp automation bots` and `bots --json`
 
 ## [19.4.11] - 2026-12-10
 

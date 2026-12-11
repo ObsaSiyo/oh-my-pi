@@ -1,0 +1,186 @@
+/** @jsxImportSource @oh-my-pi/pi-tui */
+/** The durable bots HUD: row wording per state, the quiet fold, its look, and the feed's no-bot fast path. */
+import { describe, expect, test } from "bun:test";
+import { createRoot, type JSXNode, resolveChildren, type UiNode } from "@oh-my-pi/pi-tui";
+import { type Block, paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
+import { loadThemeSync } from "@oh-my-pi/pi-tui/theme/loader";
+import type { BotPanelRow } from "../../../src/durable/panel";
+import { durableBotDetailText } from "../../../src/modes/view-model/overlays/durable-bot-detail";
+import {
+	DURABLE_BOTS_QUIET_MS,
+	DurableBotsFeed,
+	DurableBotsHud,
+	DurableBotsHudModel,
+	durableBotRowText,
+	durableBotsQuiet,
+} from "../../../src/ui/dock";
+
+const NOW = 1_700_000_000_000;
+const env = staticEnvironment(loadThemeSync("dark"), { now: NOW });
+
+function paint(factory: () => JSXNode, width = 100): { rows: string[]; block: Block } {
+	return createRoot(dispose => {
+		try {
+			const nodes = resolveChildren(factory())();
+			const root: UiNode | undefined = nodes[0];
+			const block = root ? paintNode(env, root, width) : { rows: [] };
+			return { rows: block.rows.map(row => stripEscapes(row).trimEnd()), block };
+		} finally {
+			dispose();
+		}
+	});
+}
+
+const ZERO = { runs: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+
+function bot(id: string, extra: Partial<BotPanelRow> = {}): BotPanelRow {
+	return { id, name: id, state: "idle", totals: ZERO, pendingApprovals: 0, ...extra };
+}
+
+const running = bot("bot-a", {
+	name: "Triage",
+	state: "running",
+	runStartedAt: NOW - 125_000,
+	runUsage: { input: 9000, output: 3000, cacheRead: 0, cacheWrite: 0, total: 12_000, cost: 0.042 },
+	totals: { ...ZERO, runs: 4, cost: 0.42 },
+	budget: { workflowId: "wf", spent: 0.42, ceiling: 5, unit: "usd", status: "ok" },
+	todos: { done: 3, total: 7 },
+	subagents: 2,
+	activity: "Reading\tthe inbox",
+	lastActivityAt: NOW,
+});
+
+describe("durableBotRowText", () => {
+	test("a running bot: elapsed, run tokens and cost, budget pair, todos, subagents, activity", () => {
+		expect(durableBotRowText(running, NOW)).toEqual({
+			state: "running",
+			meta: ["2m5s", "12K tok $0.042", "$0.42 / $5.00", "3/7 todos", "2 subagents"],
+			activity: "Reading   the inbox",
+		});
+	});
+
+	test("an idle bot without a budget shows its cumulative cost and next wake", () => {
+		const row = bot("bot-b", { totals: { ...ZERO, runs: 2, cost: 1.5 }, nextWakeAt: NOW + 300_000 });
+		expect(durableBotRowText(row, NOW)).toEqual({ state: "idle", meta: ["$1.50 total", "wakes in 5m"] });
+	});
+
+	test("an idle bot never run shows no cost; an overdue wake reads due", () => {
+		expect(durableBotRowText(bot("bot-c", { nextWakeAt: NOW - 1 }), NOW).meta).toEqual(["wake due"]);
+	});
+
+	test("waiting, paused and failed states", () => {
+		expect(durableBotRowText(bot("w", { state: "waiting_approval", pendingApprovals: 2 }), NOW)).toEqual({
+			state: "waiting approval",
+			meta: ["2 pending approvals"],
+		});
+		expect(durableBotRowText(bot("p", { state: "paused", pausedReason: "budget" }), NOW).state).toBe(
+			"paused: budget",
+		);
+		expect(durableBotRowText(bot("f", { state: "failed", subagents: 1 }), NOW)).toEqual({
+			state: "failed",
+			meta: ["1 subagent"],
+		});
+	});
+});
+
+describe("durableBotsQuiet", () => {
+	test("quiet only when every bot is idle and inactive past the threshold", () => {
+		const old = NOW - DURABLE_BOTS_QUIET_MS - 1;
+		expect(durableBotsQuiet([bot("a", { lastActivityAt: old }), bot("b")], NOW)).toBe(true);
+		expect(durableBotsQuiet([bot("a", { lastActivityAt: NOW - 1000 })], NOW)).toBe(false);
+		expect(durableBotsQuiet([running], NOW)).toBe(false);
+	});
+});
+
+describe("DurableBotsHud", () => {
+	test("renders nothing without bots", () => {
+		expect(paint(() => <DurableBotsHud model={new DurableBotsHudModel()} />).rows).toEqual([]);
+	});
+
+	test("header, one row per bot with its activity, click targets", () => {
+		const model = new DurableBotsHudModel();
+		model.rows.set([
+			running,
+			bot("bot-b", { name: "Digest", totals: { ...ZERO, runs: 2, cost: 1.5 }, nextWakeAt: NOW + 300_000 }),
+		]);
+		const { rows, block } = paint(() => <DurableBotsHud model={model} />);
+		expect(rows).toEqual([
+			"",
+			" Durable bots · 1 running",
+			"  ├─ ⟳ Triage running · 2m5s · 12K tok $0.042 · $0.42 / $5.00 · 3/7 todos · 2 subagents",
+			"  │  └ Reading   the inbox",
+			"  └─ ○ Digest idle · $1.50 total · wakes in 5m",
+		]);
+		expect(block.hits?.map(hit => [hit.row, hit.height, hit.act])).toEqual([
+			[2, 2, "durableBots.focus=bot-a"],
+			[4, 1, "durableBots.focus=bot-b"],
+		]);
+	});
+
+	test("folds to its header while every bot is idle and quiet; the header expands", () => {
+		const model = new DurableBotsHudModel();
+		model.rows.set([bot("bot-b", { name: "Digest", lastActivityAt: NOW - DURABLE_BOTS_QUIET_MS - 1 })]);
+		const { rows, block } = paint(() => <DurableBotsHud model={model} />);
+		expect(rows).toEqual(["", " Durable bots · 1 idle"]);
+		expect(block.hits?.map(hit => hit.act)).toEqual(["durableBots.toggle"]);
+	});
+});
+
+describe("DurableBotsFeed", () => {
+	test("skips loading while no bot exists and clears rows once they are gone", async () => {
+		const model = new DurableBotsHudModel();
+		let exists = false;
+		let loads = 0;
+		const feed = new DurableBotsFeed(model, {
+			root: "/nowhere",
+			anyBots: async () => exists,
+			load: async () => {
+				loads++;
+				return [running];
+			},
+		});
+		await feed.refresh();
+		expect(loads).toBe(0);
+		exists = true;
+		await feed.refresh();
+		expect(model.rows()).toEqual([running]);
+		exists = false;
+		await feed.refresh();
+		expect(model.rows()).toEqual([]);
+		expect(loads).toBe(1);
+	});
+});
+
+describe("durableBotDetailText", () => {
+	test("lists todos, subagents, runs with cost, last result, approvals and events", () => {
+		const text = stripEscapes(
+			durableBotDetailText(
+				loadThemeSync("dark"),
+				{
+					row: running,
+					events: [{ ts: NOW - 60_000, botId: "bot-a", type: "wake", data: {} } as never],
+					todos: [{ content: "Sort mail", status: "completed" }],
+					subagents: [{ id: "Scan", status: "running", tokens: 2000, cost: 0.01 }],
+					runs: [
+						{
+							endedAt: NOW - 3_600_000,
+							startedAt: NOW - 3_660_000,
+							status: "completed",
+							usage: running.runUsage,
+						},
+					],
+					lastResult: "Done:\nall clear",
+					approvals: [],
+				},
+				NOW,
+			),
+		);
+		expect(text).toContain("Sort mail");
+		expect(text).toContain("Scan running · 2K tok · $0.010");
+		expect(text).toContain("completed 1h ago · 1m · 12K tok · $0.042");
+		expect(text).toContain("Done:\nall clear");
+		expect(text).toContain("wake");
+		expect(text).not.toContain("Pending approvals");
+	});
+});

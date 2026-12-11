@@ -5,6 +5,7 @@ import "./status";
 import "./jobs";
 import "./todo";
 import "./subagents";
+import "./durable-bots";
 import "./queue";
 import "./track";
 import "./widgets";
