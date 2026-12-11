@@ -23,7 +23,7 @@ import {
 import { isAdmissionOpen } from "./decisions";
 import { type BudgetUnit, budgetsDir, readEnvelope } from "./envelope-store";
 import { emitBudgetEvent } from "./events";
-import { BudgetLedger, type LedgerAttribution, type LedgerEntry, type Provenance } from "./ledger";
+import { BudgetLedger, type LedgerAttribution, type LedgerBalance, type LedgerEntry, type Provenance } from "./ledger";
 import { costLedgerDir, historicalGap, type OperationTag, resolveOperationTag } from "./operation";
 import { type PriceIdentity, priceIdentity } from "./price-identity";
 
@@ -151,6 +151,45 @@ export function boundFor(unit: BudgetUnit, bound: UpperBound): number | undefine
 	return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+/** A request's estimate against the approved envelope, with what concurrent operations hold. */
+export interface PreflightEstimate {
+	unit: BudgetUnit;
+	/** The request's own reservation; `undefined` when it has no reliable amount. */
+	request: number | undefined;
+	/** Open reservations of concurrent (admitted, unsettled) operations. */
+	concurrent: number;
+	/** Already settled (measured or estimated) spend. */
+	settled: number;
+	/** `request + concurrent`; `undefined` with no request amount. */
+	total: number | undefined;
+	ceiling: number;
+	/** What may still be reserved: the ceiling less concurrent, settled and the headroom share. */
+	admissible: number;
+	/** Whether the request fits within {@link admissible}. */
+	fits: boolean;
+}
+
+/** {@link PreflightEstimate} of `request` against `envelope` given its ledger `balance`; admission's single test. */
+export function envelopePreflight(
+	envelope: { unit: BudgetUnit; ceiling: number },
+	request: number | undefined,
+	balance: LedgerBalance,
+	headroom: number,
+): PreflightEstimate {
+	const settled = balance.measured + balance.estimated;
+	const admissible = Math.max(0, balance.remaining - envelope.ceiling * headroom);
+	return {
+		unit: envelope.unit,
+		request,
+		concurrent: balance.reserved,
+		settled,
+		total: request === undefined ? undefined : request + balance.reserved,
+		ceiling: envelope.ceiling,
+		admissible,
+		fits: request !== undefined && request <= balance.remaining - envelope.ceiling * headroom,
+	};
+}
+
 /** A refused {@link ReserveResult} as the {@link CostCapRefusal} callers report. */
 export function reserveRefusal(result: Extract<ReserveResult, { admitted: false }>): CostCapRefusal {
 	return { spent: result.reserved, cap: result.ceiling, gate: result.gate, message: result.reason };
@@ -267,8 +306,8 @@ export class WorkflowGate implements CostGateApi {
 				const admissible = balance.remaining - envelope.ceiling * this.#headroom;
 				if (amount > admissible) {
 					return refuse(
-						`reserving ${amount} ${envelope.unit} exceeds the admissible ${Math.max(0, admissible)} of ${envelope.ceiling} (headroom ${this.#headroom * 100}% kept back).`,
-						committed,
+						`reserving ${amount} ${envelope.unit} with ${estimate.concurrent} reserved by concurrent operations exceeds the admissible ${estimate.admissible} of ${envelope.ceiling} (headroom ${this.#headroom * 100}% kept back).`,
+						estimate.concurrent + estimate.settled,
 						envelope.ceiling,
 					);
 				}

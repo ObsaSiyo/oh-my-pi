@@ -398,6 +398,7 @@ import type {
 	ContextUsageBreakdown,
 	DequeuedMessage,
 	DroppedPrompt,
+	DroppedPromptLifecycle,
 	EphemeralTurnOptions,
 	EphemeralTurnResult,
 	FollowUpOptions,
@@ -5095,7 +5096,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			return undefined;
 		}
 		reportAdmissionRefusal(admission, context.workflowId);
-		this.#promptDropped?.({ text, reason: `${label} was not sent: ${admission.reason}` });
+		this.#promptDropped?.({ text, lifecycle: "dropped", reason: `${label} was not sent: ${admission.reason}` });
 		return admission;
 	}
 
@@ -5124,9 +5125,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			if (error instanceof AgentBusyError) return "busy";
 			this.#promptDropped?.({
 				text: scheduled.text,
+				lifecycle: "failed",
 				reason: `Scheduled prompt #${scheduled.id} was not sent: ${toError(error).message}`,
 			});
-			return "refused";
+			return "failed";
 		}
 		if (taken) {
 			run.catch((error: unknown) =>
@@ -10471,7 +10473,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		} catch (error) {
 			// Setup threw before the prompt went live: its follow-ups go back with it.
-			if (followUps?.held) this.#reportDroppedPrompt(text, options, followUps);
+			if (followUps?.held) this.#reportDroppedPrompt(text, options, followUps, undefined, "failed");
 			throw error;
 		} finally {
 			if (claimEpoch === this.#inFlightEpoch) {
@@ -10610,7 +10612,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					// Queued only now, so whatever the command sent runs before them. A failed
 					// command hands them back with itself instead of letting them run without it.
 					if (command === "ran") followUps?.release();
-					else if (followUps) this.#reportDroppedPrompt(typedText, options, followUps);
+					else if (followUps) this.#reportDroppedPrompt(typedText, options, followUps, undefined, "failed");
 					return false;
 				}
 
@@ -10839,7 +10841,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		} catch (error) {
 			turnError = error;
 			if (error instanceof AgentStartPolicyChangedError || error instanceof PromptPreflightError) {
-				this.#reportDroppedPrompt(typedText, options, followUps);
+				this.#reportDroppedPrompt(typedText, options, followUps, undefined, "failed");
 			}
 			throw error;
 		} finally {
@@ -12355,11 +12357,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		options: Pick<PromptOptions, "images" | "richText" | "synthetic"> | undefined,
 		followUps: PromptFollowUps | undefined,
 		reason?: string,
+		lifecycle: DroppedPromptLifecycle = "dropped",
 	): void {
 		const unsent = followUps?.handBack() ?? [];
 		if (options?.synthetic) return;
 		this.#promptDropped?.({
 			text: this.#providerBoundary.obfuscateText(text) ?? text,
+			lifecycle,
 			...(options?.richText && { richText: options.richText }),
 			...(options?.images?.length && { images: options.images }),
 			...(reason !== undefined && { reason }),

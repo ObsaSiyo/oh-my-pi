@@ -224,6 +224,7 @@ function restoreUndeliveredList(
 	if (!options?.followUps?.length) return;
 	ctx.restoreDroppedPrompt({
 		text: options.richText ? richTextToPlainCopy(options.richText) : text,
+		lifecycle: "failed",
 		...(options.richText && { richText: options.richText }),
 		...(options.images?.length && { images: options.images }),
 		followUps: options.followUps,

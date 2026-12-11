@@ -402,14 +402,17 @@ describe("cost gate in a running session", () => {
 		sessionManager.appendMessage({ role: "user", content: "earlier", timestamp: Date.now() });
 		sessionManager.appendMessage(response(2));
 		const session = await createSession(cap, { sessionManager });
-		const dropped: { text: string; reason?: string }[] = [];
-		session.setPromptDropped(prompt => dropped.push({ text: prompt.text, reason: prompt.reason }));
+		const dropped: { text: string; lifecycle: string; reason?: string }[] = [];
+		session.setPromptDropped(prompt =>
+			dropped.push({ text: prompt.text, lifecycle: prompt.lifecycle, reason: prompt.reason }),
+		);
 
 		await prompt(session, "continue");
 
 		expect(provider()).toBe(0);
 		expect(session.costCapRefusal?.spent).toBe(2);
-		expect(dropped).toEqual([{ text: "continue", reason: session.costCapRefusal?.message }]);
+		// Reported with its real lifecycle: dropped, never completed.
+		expect(dropped).toEqual([{ text: "continue", lifecycle: "dropped", reason: session.costCapRefusal?.message }]);
 		expect(sessionManager.getEntries().filter(entry => entry.type === "message")).toHaveLength(2);
 	});
 

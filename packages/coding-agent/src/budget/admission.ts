@@ -98,18 +98,19 @@ async function workflowRefusal(
 	const { envelope } = read;
 	if (!isAdmissionOpen(read)) return `envelope ${workflowId} is ${envelope.status}`;
 	const balance = await new BudgetLedger(workflowId, dir).balance(envelope.ceiling);
-	const admissible = balance.remaining - envelope.ceiling * DEFAULT_WORKFLOW_HEADROOM;
 	if (reservation === undefined) {
-		if (admissible > 0) return undefined;
+		if (balance.remaining - envelope.ceiling * DEFAULT_WORKFLOW_HEADROOM > 0) return undefined;
 		return `envelope ${workflowId} has no admissible balance (${Math.max(0, balance.remaining)} of ${envelope.ceiling} ${envelope.unit} remaining)`;
 	}
-	// The same test the workflow gate applies to the request this work would send.
+	// The same preflight the workflow gate applies to the request this work would send: its
+	// estimate plus the open reservations of concurrent operations against the envelope.
 	const amount = boundFor(envelope.unit, reservation);
 	if (amount === undefined) {
 		return `envelope ${workflowId}: no reliable upper bound in ${envelope.unit} (unknown model price or max output)`;
 	}
-	if (amount <= admissible) return undefined;
-	return `envelope ${workflowId}: reserving ${amount} ${envelope.unit} exceeds the admissible ${Math.max(0, admissible)} of ${envelope.ceiling}`;
+	const estimate = envelopePreflight(envelope, amount, balance, DEFAULT_WORKFLOW_HEADROOM);
+	if (estimate.fits) return undefined;
+	return `envelope ${workflowId}: reserving ${amount} ${envelope.unit} with ${estimate.concurrent} reserved by concurrent operations exceeds the admissible ${estimate.admissible} of ${envelope.ceiling}`;
 }
 
 /** Checks every applicable gate in {@link ADMISSION_GATES} order; the first refusal wins. */

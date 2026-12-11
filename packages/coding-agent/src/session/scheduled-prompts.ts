@@ -42,8 +42,10 @@ export interface ScheduledPromptsEntryData {
 export type ScheduledPromptDelivery =
 	/** The session took it (started a turn or queued it). */
 	| "done"
-	/** The session refused it and handed the text back (a cost cap, a failed send); it is not retried. */
+	/** The session refused it (a cost cap, a budget gate) and handed the text back; it is not retried. */
 	| "refused"
+	/** Sending it threw; the text was handed back. It is not retried. */
+	| "failed"
 	/** The session cannot take a prompt right now; try again shortly. */
 	| "busy";
 
@@ -57,7 +59,8 @@ export interface SchedulerClock {
 export type ScheduledPromptEvent =
 	| { kind: "added"; prompt: ScheduledPrompt }
 	| { kind: "delivered"; prompt: ScheduledPrompt }
-	| { kind: "dropped"; prompt: ScheduledPrompt; reason: "cancelled" | "refused" };
+	/** Left the schedule unsent: `cancelled`, `refused` by the session, or `failed` (sending threw); never retried. */
+	| { kind: "dropped"; prompt: ScheduledPrompt; reason: "cancelled" | "refused" | "failed" };
 
 export interface PromptSchedulerHost {
 	/** Every entry of the session file, oldest first. */
@@ -254,9 +257,9 @@ export class PromptScheduler {
 				}
 				this.#retryAt = 0;
 				this.#emit(
-					delivery === "refused"
-						? { kind: "dropped", prompt: due, reason: "refused" }
-						: { kind: "delivered", prompt: due },
+					delivery === "done"
+						? { kind: "delivered", prompt: due }
+						: { kind: "dropped", prompt: due, reason: delivery },
 				);
 				// Cancelled while the session took it: the session already has it either way.
 				if (this.#prompts.includes(due)) {

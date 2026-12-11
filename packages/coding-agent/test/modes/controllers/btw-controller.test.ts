@@ -956,7 +956,7 @@ describe("BtwController inject", () => {
 		expect(shown(ctx)).not.toContain(BTW_INJECTED_LABEL);
 		expect(controller.canInject()).toBe(true);
 		// Any other dropped prompt still goes back to the editor.
-		expect(controller.reclaimDroppedPrompt({ text: "a typed prompt" })).toBe(false);
+		expect(controller.reclaimDroppedPrompt({ text: "a typed prompt", lifecycle: "dropped" })).toBe(false);
 	});
 
 	it("keeps the mark when the send fails after reaching the transcript, so it is never sent twice", async () => {

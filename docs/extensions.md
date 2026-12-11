@@ -857,7 +857,7 @@ An extension can answer the approval prompts a user would otherwise answer at th
 - `job_start` / `job_end` — `{ jobId, jobType, label }`; the end adds `status`, an `output` tail (at most 4000 characters) and `durationMs`. The source is the job manager behind `proc://` and the "waiting on N jobs" line. Every `job_end` is preceded by its `job_start`: jobs already running when the hooks attach are announced then, and a job that starts and finishes between two updates gets both. Jobs finished before attach are not reported.
 - `todos_changed` — `{ phases, previous }` whenever the session's todo list really changes (the todo tool, `/todo`, auto-clear, branch switches). The list loaded with the session is the baseline, not a change; `previous` is the last real list even if the handler registered after it changed.
 - `queue_update` — `{ steering, followUp, liveSteered }` when the steering or follow-up queue changes.
-- `schedule_added` / `schedule_due` / `schedule_dropped` — `{ id, text, dueAt }`; dropped adds `reason`: `cancelled`, or `refused` when the session refused a due prompt (for example a cost cap). A refused prompt is not retried.
+- `schedule_added` / `schedule_due` / `schedule_dropped` — `{ id, text, dueAt }`; dropped adds `reason`: `cancelled`, `refused` when the session refused a due prompt (for example a cost cap), or `failed` when sending it threw. A dropped prompt is not retried.
 - `loop_iteration` — `{ prompt, iteration, remaining? }` each time `/loop` (or an RPC `loop_start`) submits its prompt again.
 
 ### Model, agent messages and dialogs
