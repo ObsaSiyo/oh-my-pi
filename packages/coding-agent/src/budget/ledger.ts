@@ -2,14 +2,22 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
 import { budgetsDir } from "./envelope-store";
+import { isOperationChannel, type OperationChannel } from "./operation";
 import type { KnownPriceIdentity } from "./price-identity";
 
 /** `estimate` is the legacy label of rows written before price identity; it still parses as an estimate. */
 export type Provenance = "provider-measured" | "catalog-estimate" | "estimate" | "unknown";
 
+/** Attribution of an operation; absent on rows written before operation tagging. */
+export interface LedgerAttribution {
+	sessionId?: string;
+	parentOperationId?: string;
+	channel?: OperationChannel;
+}
+
 export type LedgerEntry =
-	| { kind: "reserve"; operationId: string; amount: number; at: string; revision: number }
-	| {
+	| ({ kind: "reserve"; operationId: string; amount: number; at: string; revision: number } & LedgerAttribution)
+	| ({
 			kind: "settle";
 			operationId: string;
 			amount: number;
@@ -18,7 +26,7 @@ export type LedgerEntry =
 			overrun: number;
 			/** Rates that priced the amount; absent on legacy rows. Never re-priced on read. */
 			price?: KnownPriceIdentity | "unknown";
-		}
+	  } & LedgerAttribution)
 	| { kind: "release"; operationId: string; at: string };
 
 export interface LedgerBalance {
@@ -37,6 +45,9 @@ function isEntry(value: unknown): value is LedgerEntry {
 	const v = value as Record<string, unknown>;
 	if (typeof v.operationId !== "string" || typeof v.at !== "string") return false;
 	if (v.kind === "release") return true;
+	if (v.channel !== undefined && !isOperationChannel(v.channel)) return false;
+	if (v.sessionId !== undefined && typeof v.sessionId !== "string") return false;
+	if (v.parentOperationId !== undefined && typeof v.parentOperationId !== "string") return false;
 	if (typeof v.amount !== "number" || !Number.isFinite(v.amount)) return false;
 	if (v.kind === "reserve") return typeof v.revision === "number";
 	return (
@@ -50,7 +61,8 @@ function isEntry(value: unknown): value is LedgerEntry {
 }
 
 /**
- * Append-only reservation ledger for one workflow. The file is the single source of truth:
+ * Append-only reservation ledger for one workflow, or (in `<config root>/costs`) for one root
+ * session with no workflow link. The file is the single source of truth:
  * every instance on the same workflowId (restart, replay, branch) reads the same balance.
  */
 export class BudgetLedger {

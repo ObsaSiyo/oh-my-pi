@@ -62,6 +62,7 @@ import {
 import { AsyncJobManager, type AsyncJobManagerApi } from "./async";
 import { AutoLearnController, buildAutoLearnInstructions } from "./autolearn/controller";
 import { createAutoresearchExtension } from "./autoresearch";
+import { inOperationChannel } from "./budget/operation";
 import { loadCapability, reset as resetCapabilities } from "./capability";
 import {
 	MAIN_AGENT_RULE_NAME,
@@ -5491,6 +5492,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						disableServerSideFallback: options.disableServerSideFallback,
 					}),
 					currentCostGate,
+					// Subagents (spawned with a parent task prefix) attribute their turns to `subagent`.
+					() => ({
+						sessionId: sessionManager.getSessionId(),
+						channel: options.parentTaskPrefix ? "subagent" : "main",
+					}),
 				),
 			),
 			() => blobBroker.current,
@@ -6157,7 +6163,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// Side requests (compaction, handoff, ephemeral side turns) and advisors run
 			// `request_admission` per attempt, tagged with their purpose.
 			sideStreamFn: withRequestHooks(settingsAwareStreamFn, requestHooks, "side"),
-			advisorStreamFn: withRequestHooks(settingsAwareStreamFn, requestHooks, "advisor"),
+			advisorStreamFn: inOperationChannel(
+				"side:advisor",
+				withRequestHooks(settingsAwareStreamFn, requestHooks, "advisor"),
+			),
 			convertToLlm: convertToLlmFinal,
 			rebuildSystemPrompt,
 			systemPromptSources,

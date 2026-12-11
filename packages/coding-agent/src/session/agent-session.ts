@@ -158,6 +158,7 @@ import {
 	evaluateAdmission,
 	reportAdmissionRefusal,
 } from "../budget/admission";
+import { emitBudgetEvent } from "../budget/events";
 import { requestReservation, WorkflowGate } from "../budget/workflow-gate";
 import { planParallel } from "../auto-parallel/planner";
 import { classifyAutoPrewalk } from "../auto-prewalk/classifier";
@@ -4642,14 +4643,42 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return refusal;
 	}
 
-	/** A gate seeded with this session file's recorded spend, admitting against its workflow envelope. */
+	/**
+	 * A gate seeded with this session file's recorded spend, admitting against its workflow envelope;
+	 * unlinked, its operations go to this root session's cost ledger.
+	 */
 	#createCostGate(): WorkflowGate {
 		const gate = new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, (message, info) => {
 			this.emitNotice("warning", message, COST_GATE_NOTICE_SOURCE);
 			this.#emitCostWarning(info);
 		});
-		// Requests reserve against the workflow envelope while this session carries a workflow link.
-		return new WorkflowGate(gate, { workflowId: () => this.sessionManager.getWorkflowId() });
+		const sessionId = this.sessionManager.getSessionId();
+		const workflowGate = new WorkflowGate(gate, {
+			workflowId: () => this.sessionManager.getWorkflowId(),
+			rootSessionId: () => sessionId,
+		});
+		this.#reportHistoricalCostGap(workflowGate, sessionId);
+		return workflowGate;
+	}
+
+	/** A resumed session's assistant messages with no ledger row are reported as a gap, never back-filled. */
+	#reportHistoricalCostGap(gate: WorkflowGate, sessionId: string): void {
+		const timestamps: number[] = [];
+		for (const entry of this.sessionManager.getEntries()) {
+			if (entry.type === "message" && entry.message.role === "assistant") timestamps.push(entry.message.timestamp);
+		}
+		if (timestamps.length === 0) return;
+		gate.historicalGap(sessionId, timestamps).then(
+			count => {
+				if (count === 0) return;
+				emitBudgetEvent({
+					kind: "budget_historical_gap",
+					amount: count,
+					reason: `${count} assistant message(s) predate the cost ledger; their charges are unknown.`,
+				});
+			},
+			error => logger.warn("cost ledger gap check failed", { sessionId, error: String(error) }),
+		);
 	}
 
 	#emitCostWarning(info: CostWarningInfo): void {

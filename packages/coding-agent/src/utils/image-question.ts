@@ -184,7 +184,9 @@ export async function askImageQuestion(
 	};
 	session.costGate?.admit();
 	await admitHookedRequest(session.requestHooks, "image_question", model, effectiveSignal);
-	const admission = await admitDirectRequest(session.costGate, model, context);
+	const admission = await admitDirectRequest(session.costGate, model, context, undefined, {
+		channel: "side:background",
+	});
 	const journal = journalCompletion(session.sessionManager, { purpose: "image-question" });
 	let response: AssistantMessage | undefined;
 	try {

@@ -1,5 +1,6 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+import type { OperationTag } from "../budget/operation";
 import type { Settings } from "../config/settings";
 import { cfgSessionMaxCost, cfgSessionWarnCost } from "./settings";
 
@@ -82,14 +83,15 @@ export interface CostGateApi {
 	/** Records the response's cost once the provider finishes producing it. */
 	meter(stream: AssistantMessageEventStream): AssistantMessageEventStream;
 	/**
-	 * Reserves the request's upper bound before it is sent (workflow-linked gates); throws
-	 * {@link CostCapError} when refused. `undefined` result: nothing to settle. Gates without it admit
-	 * through {@link check} alone.
+	 * Reserves the request's upper bound before it is sent and records it in the root's operation
+	 * ledger under `tag`; throws {@link CostCapError} when refused. `undefined` result: nothing to
+	 * settle. Gates without it admit through {@link check} alone.
 	 */
 	admitRequest?(
 		model: Parameters<StreamFn>[0],
 		context: RequestContext,
 		options?: RequestOptions,
+		tag?: Partial<OperationTag>,
 	): Promise<RequestAdmission | undefined>;
 }
 
@@ -108,23 +110,29 @@ export async function admitDirectRequest(
 	model: Parameters<StreamFn>[0],
 	context: RequestContext,
 	options?: RequestOptions,
+	tag?: Partial<OperationTag>,
 ): Promise<RequestAdmission | undefined> {
 	if (!gate) return undefined;
 	gate.admit();
-	return gate.admitRequest?.(model, context, options);
+	return gate.admitRequest?.(model, context, options, tag);
 }
 
 /**
- * Sends one direct request through {@link admitDirectRequest} and settles its reservation with
- * `measure(result)`, or as unknown when `send` throws.
+ * Sends one direct request through {@link admitDirectRequest}, attributed to `request.tag`, and settles
+ * its reservation with `measure(result)`, or as unknown when `send` throws.
  */
 export async function sendThroughGate<T>(
 	gate: CostGateApi | undefined,
-	request: { model: Parameters<StreamFn>[0]; context: RequestContext; options?: RequestOptions },
+	request: {
+		model: Parameters<StreamFn>[0];
+		context: RequestContext;
+		options?: RequestOptions;
+		tag: Partial<OperationTag>;
+	},
 	send: () => Promise<T>,
 	measure: (result: T) => MeasuredUsage | undefined,
 ): Promise<T> {
-	const admission = await admitDirectRequest(gate, request.model, request.context, request.options);
+	const admission = await admitDirectRequest(gate, request.model, request.context, request.options, request.tag);
 	if (!admission) return send();
 	let result: T;
 	try {
@@ -240,8 +248,13 @@ export class CostGate implements CostGateApi {
  * sent, and adds its cost to that gate. Wrap the function that sends one
  * provider attempt (inside concurrency slots and retry loops), so a request
  * that waited for a slot or retries is checked when it actually goes out.
+ * `tag()` attributes each request to the sending session and its default channel.
  */
-export function guardStreamFn(streamFn: StreamFn, currentGate: () => CostGateApi | undefined): StreamFn {
+export function guardStreamFn(
+	streamFn: StreamFn,
+	currentGate: () => CostGateApi | undefined,
+	tag?: () => Partial<OperationTag>,
+): StreamFn {
 	return (model, context, options) => {
 		const gate = currentGate();
 		if (!gate) return streamFn(model, context, options);
@@ -251,7 +264,7 @@ export function guardStreamFn(streamFn: StreamFn, currentGate: () => CostGateApi
 			const stream = streamFn(model, context, options);
 			return stream instanceof Promise ? stream.then(sent => gate.meter(sent)) : gate.meter(stream);
 		}
-		return gate.admitRequest(model, context, options).then(async admission => {
+		return gate.admitRequest(model, context, options, tag?.()).then(async admission => {
 			let sent: AssistantMessageEventStream;
 			try {
 				sent = await streamFn(model, context, options);

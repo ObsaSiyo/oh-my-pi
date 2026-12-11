@@ -117,7 +117,7 @@ describe("WorkflowGate", () => {
 		let sent = false;
 		const error = await sendThroughGate(
 			gate(),
-			{ model: priced, context: { messages: [] }, options: { maxTokens: 10 } },
+			{ model: priced, context: { messages: [] }, options: { maxTokens: 10 }, tag: { channel: "side:background" } },
 			async () => {
 				sent = true;
 				return { usage: { cost: { total: 0 }, totalTokens: 0 } } as never;

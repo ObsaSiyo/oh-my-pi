@@ -4,8 +4,9 @@
  * {@link WorkflowGate} delegates the session cap (`session.maxCost`) to the wrapped gate. While the
  * session carries a workflow link, every chargeable request additionally reserves an estimate (prompt plus a bounded output
  * allowance, {@link requestReservation}) against the workflow's envelope in its {@link BudgetLedger} before it is sent, and settles that
- * reservation with the measured usage, stamped with the model's price identity, once the response finishes. Without a link the gate
- * behaves exactly like the wrapped one.
+ * reservation with the measured usage, stamped with the model's price identity, once the response finishes. Without a link, a gate
+ * given the root session id records each operation (never refused) in the root session's cost ledger, `<config root>/costs`.
+ * Every reserve and settle row carries its {@link OperationTag} (session, parent operation, channel).
  */
 import type { AssistantMessageEventStream, Model } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -22,7 +23,8 @@ import {
 import { isAdmissionOpen } from "./decisions";
 import { type BudgetUnit, budgetsDir, readEnvelope } from "./envelope-store";
 import { emitBudgetEvent } from "./events";
-import { BudgetLedger, type Provenance } from "./ledger";
+import { BudgetLedger, type LedgerAttribution, type LedgerEntry, type Provenance } from "./ledger";
+import { costLedgerDir, historicalGap, type OperationTag, resolveOperationTag } from "./operation";
 import { type PriceIdentity, priceIdentity } from "./price-identity";
 
 /** Name every workflow-envelope refusal carries. */
@@ -44,17 +46,33 @@ export interface UpperBound {
 }
 
 export type ReserveResult =
-	| { admitted: true; linked: false }
+	| { admitted: true; linked: false; costLedger?: { sessionId: string; operationId: string } }
 	| { admitted: true; linked: true; workflowId: string; operationId: string; amount: number }
 	| { admitted: false; gate: typeof WORKFLOW_ENVELOPE_GATE; reason: string; reserved: number; ceiling: number };
+
+/** Ledger a reservation lives in: a workflow id, or the cost ledger of an unlinked root session. */
+export type LedgerRef = string | { costSession: string };
 
 export interface WorkflowGateOptions {
 	/** The session's current workflow link; `undefined` while unlinked. Read per reservation. */
 	workflowId: () => string | undefined;
+	/** Root session id whose cost ledger records unlinked operations; without it unlinked requests are not recorded. */
+	rootSessionId?: () => string | undefined;
 	/** Directory holding envelopes and ledgers; defaults to {@link budgetsDir}. */
 	dir?: string;
+	/** Directory holding per-root-session cost ledgers; defaults to {@link costLedgerDir}. */
+	costDir?: string;
 	/** Share of the ceiling ordinary operations may not take; defaults to {@link DEFAULT_WORKFLOW_HEADROOM}. */
 	headroom?: number;
+}
+
+function attribution(tag: OperationTag | undefined): LedgerAttribution {
+	if (!tag) return {};
+	return {
+		channel: tag.channel,
+		...(tag.sessionId !== undefined ? { sessionId: tag.sessionId } : {}),
+		...(tag.parentOperationId !== undefined ? { parentOperationId: tag.parentOperationId } : {}),
+	};
 }
 
 /** Per-workflow admission chains: one reservation at a time per envelope in this process. */
@@ -142,16 +160,28 @@ export function reserveRefusal(result: Extract<ReserveResult, { admitted: false 
 export class WorkflowGate implements CostGateApi {
 	readonly #inner: CostGateApi;
 	readonly #workflowId: () => string | undefined;
+	readonly #rootSessionId: () => string | undefined;
 	readonly #dir: string;
+	readonly #costDir: string;
 	readonly #headroom: number;
+	/** Detached settles of admitted requests still writing. */
+	readonly #settling = new Set<Promise<void>>();
 
 	constructor(inner: CostGateApi, options: WorkflowGateOptions) {
 		this.#inner = inner;
 		this.#workflowId = options.workflowId;
+		this.#rootSessionId = options.rootSessionId ?? (() => undefined);
 		this.#dir = options.dir ?? budgetsDir();
+		this.#costDir = options.costDir ?? costLedgerDir();
 		const headroom = options.headroom ?? DEFAULT_WORKFLOW_HEADROOM;
 		if (!(headroom >= 0 && headroom < 1)) throw new Error(`Invalid workflow headroom: ${headroom}`);
 		this.#headroom = headroom;
+	}
+
+	#ledger(ref: LedgerRef): BudgetLedger {
+		return typeof ref === "string"
+			? new BudgetLedger(ref, this.#dir)
+			: new BudgetLedger(ref.costSession, this.#costDir);
 	}
 
 	get spent(): number {
@@ -190,10 +220,23 @@ export class WorkflowGate implements CostGateApi {
 	 * Reserves `bound` against the linked workflow's envelope. Admission is atomic per envelope:
 	 * an in-process lock per workflow, and the envelope revision re-read before the ledger append
 	 * (a revision changed by another process retries the admission against the new envelope).
+	 * Unlinked, the operation is recorded (never refused) in the root session's cost ledger.
 	 */
-	async reserve(operationId: string, bound: UpperBound): Promise<ReserveResult> {
+	async reserve(operationId: string, bound: UpperBound, tag?: OperationTag): Promise<ReserveResult> {
 		const workflowId = this.#workflowId();
-		if (workflowId === undefined) return { admitted: true, linked: false };
+		if (workflowId === undefined) {
+			const sessionId = this.#rootSessionId();
+			if (sessionId === undefined) return { admitted: true, linked: false };
+			await this.#ledger({ costSession: sessionId }).append({
+				kind: "reserve",
+				operationId,
+				amount: boundFor("usd", bound) ?? 0,
+				at: new Date().toISOString(),
+				revision: 0,
+				...attribution(tag),
+			});
+			return { admitted: true, linked: false, costLedger: { sessionId, operationId } };
+		}
 		const ledger = new BudgetLedger(workflowId, this.#dir);
 		return withWorkflowLock(workflowId, async () => {
 			const refuse = (reason: string, reserved = 0, ceiling = 0): ReserveResult => {
@@ -237,6 +280,7 @@ export class WorkflowGate implements CostGateApi {
 					amount,
 					at: new Date().toISOString(),
 					revision: envelope.revision,
+					...attribution(tag),
 				});
 				emitBudgetEvent({
 					kind: "budget_reserve",
@@ -254,20 +298,24 @@ export class WorkflowGate implements CostGateApi {
 	/**
 	 * Settles `operationId` with usage priced at `price`: a catalog-priced amount is a `catalog-estimate`;
 	 * missing usage or an unpriced model settles as `unknown` (counted as unknown, never as \$0).
+	 * The settle row repeats its reservation's attribution.
 	 */
 	async settle(
-		workflowId: string,
+		ref: LedgerRef,
 		operationId: string,
 		usage: MeasuredUsage | undefined,
 		price: PriceIdentity,
 	): Promise<void> {
-		const ledger = new BudgetLedger(workflowId, this.#dir);
-		const read = await readEnvelope(workflowId, this.#dir);
-		const unit: BudgetUnit = read.state === "known" ? read.envelope.unit : "usd";
+		const ledger = this.#ledger(ref);
+		let unit: BudgetUnit = "usd";
+		if (typeof ref === "string") {
+			const read = await readEnvelope(ref, this.#dir);
+			if (read.state === "known") unit = read.envelope.unit;
+		}
 		const reserved = (await ledger.entries()).find(
-			entry => entry.kind === "reserve" && entry.operationId === operationId,
+			(entry): entry is Extract<LedgerEntry, { kind: "reserve" }> =>
+				entry.kind === "reserve" && entry.operationId === operationId,
 		);
-		const reservedAmount = reserved?.kind === "reserve" ? reserved.amount : 0;
 		const priced = usage !== undefined && (unit === "tokens" || price.known);
 		const amount = !priced ? 0 : unit === "usd" ? usage.usd : usage.tokens;
 		const provenance: Provenance = !priced ? "unknown" : unit === "usd" ? "catalog-estimate" : "provider-measured";
@@ -277,36 +325,70 @@ export class WorkflowGate implements CostGateApi {
 			amount,
 			provenance,
 			at: new Date().toISOString(),
-			overrun: Math.max(0, amount - reservedAmount),
+			overrun: Math.max(0, amount - (reserved?.amount ?? 0)),
 			price: price.known ? price : "unknown",
+			...(reserved?.channel
+				? attribution({
+						channel: reserved.channel,
+						sessionId: reserved.sessionId,
+						parentOperationId: reserved.parentOperationId,
+					})
+				: {}),
 		});
+		if (typeof ref !== "string") return;
 		emitBudgetEvent({
 			kind: "budget_settle",
-			workflowId,
+			workflowId: ref,
 			operationId,
 			amount,
 			reason: provenance,
 		});
 	}
 
-	/** Reserves the request's {@link requestReservation}; throws {@link CostCapError} naming the gate when refused. */
+	/**
+	 * Reserves the request's {@link requestReservation} under `tag` (an enclosing operation-channel scope
+	 * wins; the session defaults to the root); throws {@link CostCapError} naming the gate when refused.
+	 */
 	async admitRequest(
 		model: Model,
 		context: RequestContext,
 		options?: RequestOptions,
+		tag?: Partial<OperationTag>,
 	): Promise<RequestAdmission | undefined> {
-		if (this.#workflowId() === undefined) return undefined;
-		const result = await this.reserve(crypto.randomUUID(), requestReservation(model, context, options));
+		if (this.#workflowId() === undefined && this.#rootSessionId() === undefined) return undefined;
+		const resolved = resolveOperationTag({ ...tag, sessionId: tag?.sessionId ?? this.#rootSessionId() });
+		const result = await this.reserve(crypto.randomUUID(), requestReservation(model, context, options), resolved);
 		if (!result.admitted) throw new CostCapError(reserveRefusal(result));
-		if (!result.linked) return undefined;
-		const { workflowId, operationId } = result;
+		const target = admissionTarget(result);
+		if (!target) return undefined;
+		const { ref, operationId } = target;
 		const price = priceIdentity(model);
 		return {
 			settle: usage => {
-				this.settle(workflowId, operationId, usage, price).catch(error =>
-					logger.warn("workflow budget settle failed", { workflowId, operationId, error: String(error) }),
+				const write = this.settle(ref, operationId, usage, price).catch(error =>
+					logger.warn("budget settle failed", { ledger: ref, operationId, error: String(error) }),
 				);
+				this.#settling.add(write);
+				void write.finally(() => this.#settling.delete(write));
 			},
 		};
+	}
+
+	/** Resolves once every settle an admitted request started has been written. */
+	async flush(): Promise<void> {
+		await Promise.all(this.#settling);
+	}
+
+	/**
+	 * Assistant messages of `sessionId` the root's ledgers hold no row for (sent before the first
+	 * recorded operation): reported as a historical gap, never back-filled as charges.
+	 */
+	async historicalGap(sessionId: string, assistantTimestamps: readonly number[]): Promise<number> {
+		const entries: LedgerEntry[] = [];
+		const rootSessionId = this.#rootSessionId();
+		if (rootSessionId !== undefined) entries.push(...(await this.#ledger({ costSession: rootSessionId }).entries()));
+		const workflowId = this.#workflowId();
+		if (workflowId !== undefined) entries.push(...(await this.#ledger(workflowId).entries()));
+		return historicalGap(entries, sessionId, assistantTimestamps);
 	}
 }

@@ -65,10 +65,10 @@ function serveCostGate(peer: WorkerPeer, subscriptions: PeerCleanups): RpcServe<
 		spent: gate => gate.spent,
 		check: gate => gate.check(),
 		record: (gate, cost) => gate.record(cost),
-		reserve: (gate, operationId, bound) =>
-			gate instanceof WorkflowGate ? gate.reserve(operationId, bound) : { admitted: true, linked: false },
-		settle: async (gate, workflowId, operationId, usage, price) => {
-			if (gate instanceof WorkflowGate) await gate.settle(workflowId, operationId, usage, price);
+		reserve: (gate, operationId, bound, tag) =>
+			gate instanceof WorkflowGate ? gate.reserve(operationId, bound, tag) : { admitted: true, linked: false },
+		settle: async (gate, ledger, operationId, usage, price) => {
+			if (gate instanceof WorkflowGate) await gate.settle(ledger, operationId, usage, price);
 		},
 		watchCap: (gate, listener) => {
 			const stop = subscriptions.track(

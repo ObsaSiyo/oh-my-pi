@@ -7,8 +7,16 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessageEventStream, ServiceTier, StoredAuthCredential } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
+import { type OperationTag, resolveOperationTag } from "../../budget/operation";
 import { type PriceIdentity, priceIdentity } from "../../budget/price-identity";
-import { type ReserveResult, requestReservation, reserveRefusal, type UpperBound } from "../../budget/workflow-gate";
+import {
+	admissionTarget,
+	type LedgerRef,
+	type ReserveResult,
+	requestReservation,
+	reserveRefusal,
+	type UpperBound,
+} from "../../budget/workflow-gate";
 import { type ArtifactManagerApi, writeArtifact } from "../../session/artifacts";
 import type { AgentStorageApi, ModelPerfSample, ModelPerfStats } from "../../session/agent-storage";
 import {
@@ -41,11 +49,14 @@ export type CostGateProtocol = {
 	spent: RpcMethod<[], number>;
 	check: RpcMethod<[], CostCapRefusal | undefined>;
 	record: RpcMethod<[cost: number], void>;
-	/** Reserve `bound` against main's workflow envelope; unlinked or plain gates admit without a reservation. */
-	reserve: RpcMethod<[operationId: string, bound: UpperBound], ReserveResult>;
+	/**
+	 * Reserve `bound` against main's workflow envelope, or record it in the root's cost ledger, under the
+	 * worker's operation id and `tag`; plain gates admit without a reservation.
+	 */
+	reserve: RpcMethod<[operationId: string, bound: UpperBound, tag: OperationTag], ReserveResult>;
 	/** Settle a reservation {@link reserve} admitted. */
 	settle: RpcMethod<
-		[workflowId: string, operationId: string, usage: MeasuredUsage | undefined, price: PriceIdentity],
+		[ledger: LedgerRef, operationId: string, usage: MeasuredUsage | undefined, price: PriceIdentity],
 		void
 	>;
 	/**
@@ -177,23 +188,29 @@ export class RemoteCostGate extends remoteClass<CostGateProtocol>()({ spent: "ge
 		admitThroughGate(this);
 	}
 
-	/** Reserves on main's gate, which holds the session's workflow link. */
+	/**
+	 * Reserves on main's gate, which holds the session's workflow link and root cost ledger. The
+	 * operation id is minted here and kept on both sides, so a child's spend is one operation.
+	 */
 	async admitRequest(
 		model: Parameters<StreamFn>[0],
 		context: RequestContext,
 		options?: RequestOptions,
+		tag?: Partial<OperationTag>,
 	): Promise<RequestAdmission | undefined> {
 		const result = await this.#remote.call(
 			"reserve",
 			crypto.randomUUID(),
 			requestReservation(model, context, options),
+			resolveOperationTag(tag),
 		);
 		if (!result.admitted) throw new CostCapError(reserveRefusal(result));
-		if (!result.linked) return undefined;
-		const { workflowId, operationId } = result;
+		const target = admissionTarget(result);
+		if (!target) return undefined;
+		const { ref, operationId } = target;
 		const price = priceIdentity(model);
 		return {
-			settle: usage => this.#remote.notify("settle", workflowId, operationId, usage, price),
+			settle: usage => this.#remote.notify("settle", ref, operationId, usage, price),
 		};
 	}
 

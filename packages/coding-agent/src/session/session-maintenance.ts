@@ -89,6 +89,7 @@ import { StencilCredential } from "../stencil/credential";
 import * as snapcompact from "@oh-my-pi/snapcompact";
 import * as fs from "node:fs/promises";
 import { writeArtifact } from "./artifacts";
+import { withOperationChannel } from "../budget/operation";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { PromptCacheStatus } from "../modes/view-model/status-line/host";
 import type { ModelRegistry } from "../config/model-registry";
@@ -4682,7 +4683,8 @@ export class SessionMaintenance {
 
 			try {
 				const convertToLlm = await this.#summaryConvertToLlm(preparation, candidate, signal);
-				return await compact(
+				return await withOperationChannel("side:compaction", () =>
+					compact(
 					this.#host.obfuscatePreparationForProvider(preparation),
 					candidate,
 					this.#host.modelRegistry.resolver(candidate, this.#host.sessionId()),
@@ -4712,6 +4714,7 @@ export class SessionMaintenance {
 						},
 						onRemoteUsage: journal,
 					},
+					),
 				);
 			} catch (error) {
 				const id = AIError.classify(error instanceof NativeCompactionError ? error.cause : error, candidate.api);
@@ -7310,6 +7313,7 @@ export class SessionMaintenance {
 									},
 									onRemoteUsage: journal,
 								},
+								),
 							);
 							break;
 						} catch (error) {

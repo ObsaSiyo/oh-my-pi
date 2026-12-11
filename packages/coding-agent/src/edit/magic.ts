@@ -377,7 +377,7 @@ async function resolveApplier(session: ToolSession, signal?: AbortSignal): Promi
 				const context = { systemPrompt: [APPLY_SYSTEM_PROMPT], messages, tools };
 				const attempt = await sendThroughGate(
 					session.costGate,
-					{ model, context, options: { maxTokens: ceiling } },
+					{ model, context, options: { maxTokens: ceiling }, tag: { channel: "side:background", sessionId } },
 					() =>
 						hookRequest(
 							session.requestHooks,
