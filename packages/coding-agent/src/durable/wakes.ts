@@ -215,9 +215,20 @@ export class WakeQueue {
 		return this.#put({ ...w, status: final ? "failed" : "pending", dueAt, lastError });
 	}
 
+	/** Cancel a pending wake; one already delivering or settled cannot be taken back. */
 	cancel(id: string): WakeRecord {
 		const w = this.#find(id);
+		if (w.status !== "pending") throw new Error(`Wake ${id} is ${w.status}; only a pending wake can be cancelled`);
+		this.#journal?.(w.botId, "wake_cancelled", { wakeId: id, requestId: w.requestId, source: w.source });
 		return this.#put({ ...w, status: "cancelled" });
+	}
+
+	/** Move a pending wake to `dueAt` (reorders delivery). */
+	retime(id: string, dueAt: number): WakeRecord {
+		const w = this.#find(id);
+		if (w.status !== "pending") throw new Error(`Wake ${id} is ${w.status}; only a pending wake can be retimed`);
+		this.#journal?.(w.botId, "wake_retimed", { wakeId: id, from: w.dueAt, to: dueAt });
+		return this.#put({ ...w, dueAt });
 	}
 
 	nextDueAt(): number | undefined {

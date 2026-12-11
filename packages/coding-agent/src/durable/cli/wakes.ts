@@ -46,6 +46,20 @@ function openRoutines(): RoutineStore {
 	return openRoutineStore({ root, queue: openWakeQueue({ root, journal }), journal });
 }
 
+/** The wake `id` (of `--bot`'s queue when given); an exit code when it is missing or another bot's. */
+async function findWake(queue: ReturnType<typeof openWakeQueue>, id: string | undefined, botName?: string) {
+	if (!id) return fail("Missing wake id", 2);
+	let botId: string | undefined;
+	if (botName) {
+		const bot = await resolve(botName);
+		if (typeof bot === "number") return bot;
+		botId = bot.id;
+	}
+	const wake = queue.get(id);
+	if (!wake || (botId && wake.botId !== botId)) return fail(`Unknown wake: ${id}${botName ? ` for ${botName}` : ""}`);
+	return wake;
+}
+
 /** `15m`, `2h`, `30s`, `1d` or plain milliseconds. */
 export function parseDuration(text: string): number | undefined {
 	const m = /^(\d+)(ms|s|m|h|d)?$/.exec(text.trim());
@@ -155,6 +169,44 @@ export const actions: Record<string, BotAction> = {
 							.join("\n"),
 			);
 			return 0;
+		},
+	},
+	"wake-cancel": {
+		summary: "Cancel a pending wake: omp automation wake-cancel <wakeId> [--bot <name>]",
+		async run(args, flags) {
+			const queue = openRoutines().queue;
+			const found = await findWake(queue, args[0], str(flags, "bot"));
+			if (typeof found === "number") return found;
+			try {
+				const wake = queue.cancel(found.id);
+				emit(flags, wake, `Cancelled ${wake.id}`);
+				return 0;
+			} catch (err) {
+				return fail(err instanceof Error ? err.message : String(err));
+			}
+		},
+	},
+	"wake-retime": {
+		summary:
+			"Reschedule a pending wake: omp automation wake-retime <wakeId> (--at <epoch ms> | --in 10m) [--bot <name>]",
+		async run(args, flags) {
+			const at = str(flags, "at");
+			const delay = str(flags, "in");
+			if ((at === undefined) === (delay === undefined)) return fail("Give exactly one of --at or --in", 2);
+			const delayMs = delay === undefined ? 0 : parseDuration(delay);
+			if (delayMs === undefined) return fail(`Invalid --in: ${delay}`, 2);
+			const dueAt = at === undefined ? Date.now() + delayMs : Number(at);
+			if (!Number.isFinite(dueAt)) return fail(`Invalid --at: ${at}`, 2);
+			const queue = openRoutines().queue;
+			const found = await findWake(queue, args[0], str(flags, "bot"));
+			if (typeof found === "number") return found;
+			try {
+				const wake = queue.retime(found.id, dueAt);
+				emit(flags, wake, `Moved ${wake.id} to ${new Date(wake.dueAt).toISOString()}`);
+				return 0;
+			} catch (err) {
+				return fail(err instanceof Error ? err.message : String(err));
+			}
 		},
 	},
 	"routine-add": {

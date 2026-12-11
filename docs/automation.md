@@ -247,10 +247,13 @@ omp automation wake reviewer 'post the summary' --at 1797000000000 --request-id 
 omp automation run-now reviewer 'check the new PRs'
 omp automation wakes            # pending and delivering wakes of every bot
 omp automation wakes reviewer --all
+omp automation wake-cancel <wakeId> [--bot reviewer]
+omp automation wake-retime <wakeId> --in 10m      # or --at <epoch ms>; reorders delivery
 ```
 
 - `--in` takes `30s`, `15m`, `2h`, `1d` or plain milliseconds; `--at` takes epoch milliseconds.
 - `--request-id` makes the wake idempotent: queuing the same id again does not add a second wake.
+- `wake-cancel` cancels a pending wake and journals `wake_cancelled` for the bot; a wake that is delivering or already delivered is refused with an error. `wake-retime` moves a pending wake (journals `wake_retimed`); `--bot` also checks the wake belongs to that bot.
 - `run-now` queues a wake due now and tells you if no supervisor is running to deliver it.
 
 ### Routines

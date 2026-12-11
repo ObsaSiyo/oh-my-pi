@@ -111,6 +111,8 @@ export type BotEventType =
 	| "wake_due"
 	| "wake_delivered"
 	| "wake_missed"
+	| "wake_cancelled"
+	| "wake_retimed"
 	| "run_start"
 	| "run_end"
 	| "approval_open"
