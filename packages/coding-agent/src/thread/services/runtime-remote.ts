@@ -59,6 +59,8 @@ export type CostGateProtocol = {
 		[ledger: LedgerRef, operationId: string, usage: MeasuredUsage | undefined, price: PriceIdentity],
 		void
 	>;
+	/** Record an already-sent request as one ledger operation, without admission (metering only). */
+	recordOperation: RpcMethod<[price: PriceIdentity, usage: MeasuredUsage, tag: OperationTag], void>;
 	/**
 	 * Subscribe `listener` to `session.maxCost` changes, each carrying whether a cap is set
 	 * afterwards; returns whether one is set now. Main drops the subscription once the listener
@@ -210,8 +212,13 @@ export class RemoteCostGate extends remoteClass<CostGateProtocol>()({ spent: "ge
 		const { ref, operationId } = target;
 		const price = priceIdentity(model);
 		return {
+			operationId,
 			settle: usage => this.#remote.notify("settle", ref, operationId, usage, price),
 		};
+	}
+
+	recordOperation(model: Parameters<StreamFn>[0], usage: MeasuredUsage, tag: Partial<OperationTag>): void {
+		this.#remote.notify("recordOperation", priceIdentity(model), usage, resolveOperationTag(tag));
 	}
 
 	/** Ordered ahead of any later {@link check} on the same link, so the next request sees the cost. */

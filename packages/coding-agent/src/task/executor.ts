@@ -495,6 +495,8 @@ export interface ExecutorOptions {
 	cwd: string;
 	/** Cost gate of the parent session tree; the subagent's requests count toward it. */
 	costGate?: CostGateApi;
+	/** Parent turn's ledger operation; the subagent's operations record it as their parent. */
+	parentOperationId?: string;
 	/** Extension request hooks of the parent session: its pre-spawn judgments run `request_admission`. */
 	requestHooks?: RequestHooks;
 	/** Additional workspace directories to seed on the subagent session (multi-root). */
@@ -6056,6 +6058,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				options: {
 					cwd: effectiveCwd,
 					costGate: options.costGate,
+					parentOperationId: options.parentOperationId,
 					additionalDirectories: worktree !== undefined ? undefined : options.additionalDirectories,
 					authStorage,
 					modelRegistry,

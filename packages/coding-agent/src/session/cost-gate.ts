@@ -1,6 +1,6 @@
 import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
-import type { OperationTag } from "../budget/operation";
+import { type OperationTag, resolveOperationTag } from "../budget/operation";
 import type { Settings } from "../config/settings";
 import { cfgSessionMaxCost, cfgSessionWarnCost } from "./settings";
 
@@ -54,6 +54,8 @@ export function measuredUsage(message: AssistantMessage): MeasuredUsage {
 
 /** A request admitted against a reservation; {@link settle} closes it with measured usage (`undefined` when none). */
 export interface RequestAdmission {
+	/** Ledger operation the request was recorded as. */
+	readonly operationId: string;
 	settle(usage: MeasuredUsage | undefined): void;
 }
 
@@ -93,6 +95,11 @@ export interface CostGateApi {
 		options?: RequestOptions,
 		tag?: Partial<OperationTag>,
 	): Promise<RequestAdmission | undefined>;
+	/**
+	 * Records an already-sent request's usage as one ledger operation under `tag`, without
+	 * admission (metering only: a request that must never be refused, e.g. auto-compaction).
+	 */
+	recordOperation?(model: Parameters<StreamFn>[0], usage: MeasuredUsage, tag: Partial<OperationTag>): void;
 }
 
 /** Throws {@link CostCapError} when `gate` refuses the next model request; every {@link CostGateApi.admit} does this. */
@@ -248,23 +255,27 @@ export class CostGate implements CostGateApi {
  * sent, and adds its cost to that gate. Wrap the function that sends one
  * provider attempt (inside concurrency slots and retry loops), so a request
  * that waited for a slot or retries is checked when it actually goes out.
- * `tag()` attributes each request to the sending session and its default channel.
+ * `tag()` attributes each request to the sending session and its default channel; `onAdmitted`
+ * learns each recorded operation (a session tracks the one a spawned subagent descends from).
  */
 export function guardStreamFn(
 	streamFn: StreamFn,
 	currentGate: () => CostGateApi | undefined,
 	tag?: () => Partial<OperationTag>,
+	onAdmitted?: (operationId: string, tag: OperationTag) => void,
 ): StreamFn {
 	return (model, context, options) => {
 		const gate = currentGate();
 		if (!gate) return streamFn(model, context, options);
 		const refusal = gate.check();
 		if (refusal) return Promise.reject(new CostCapError(refusal));
+		const resolved = resolveOperationTag(tag?.());
 		if (!gate.admitRequest) {
 			const stream = streamFn(model, context, options);
 			return stream instanceof Promise ? stream.then(sent => gate.meter(sent)) : gate.meter(stream);
 		}
-		return gate.admitRequest(model, context, options, tag?.()).then(async admission => {
+		return gate.admitRequest(model, context, options, resolved).then(async admission => {
+			if (admission) onAdmitted?.(admission.operationId, resolved);
 			let sent: AssistantMessageEventStream;
 			try {
 				sent = await streamFn(model, context, options);

@@ -2581,7 +2581,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		notice: (level, message) => output({ type: "notice", level, message, source: "loop" }),
 		refuse: async loop =>
 			(
-				await session.refuseAutomatedTurn(loop.prompt, "Loop replay", {
+				await session.refuseAutomatedTurn(loop.prompt, "Loop replay", "loop", {
 					turnsRemaining: loop.limit.kind === "iterations" ? loop.limit.remaining : undefined,
 					deadlineAt: loop.limit.kind === "duration" ? loop.limit.deadlineMs : undefined,
 				})

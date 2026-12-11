@@ -335,10 +335,9 @@ export class WorkflowGate implements CostGateApi {
 					})
 				: {}),
 		});
-		if (typeof ref !== "string") return;
 		emitBudgetEvent({
 			kind: "budget_settle",
-			workflowId: ref,
+			...(typeof ref === "string" ? { workflowId: ref } : { sessionId: ref.costSession }),
 			operationId,
 			amount,
 			reason: provenance,
@@ -364,17 +363,51 @@ export class WorkflowGate implements CostGateApi {
 		const { ref, operationId } = target;
 		const price = priceIdentity(model);
 		return {
-			settle: usage => {
-				const write = this.settle(ref, operationId, usage, price).catch(error =>
-					logger.warn("budget settle failed", { ledger: ref, operationId, error: String(error) }),
-				);
-				this.#settling.add(write);
-				void write.finally(() => this.#settling.delete(write));
-			},
+			operationId,
+			settle: usage => this.#track(ref, operationId, this.settle(ref, operationId, usage, price)),
 		};
 	}
 
-	/** Resolves once every settle an admitted request started has been written. */
+	/**
+	 * Records an already-sent request as one operation (a zero reservation settled with `usage`) in the
+	 * linked workflow's ledger or the root's cost ledger. Never admits or refuses: metering only.
+	 */
+	recordOperation(model: Model, usage: MeasuredUsage, tag: Partial<OperationTag>): void {
+		this.recordPriced(priceIdentity(model), usage, tag);
+	}
+
+	/** {@link recordOperation} with the price identity already resolved (a worker's request). */
+	recordPriced(price: PriceIdentity, usage: MeasuredUsage, tag: Partial<OperationTag>): void {
+		const rootSessionId = this.#rootSessionId();
+		const workflowId = this.#workflowId();
+		const ref: LedgerRef | undefined =
+			workflowId ?? (rootSessionId !== undefined ? { costSession: rootSessionId } : undefined);
+		if (ref === undefined) return;
+		const resolved = resolveOperationTag({ ...tag, sessionId: tag.sessionId ?? rootSessionId });
+		const operationId = crypto.randomUUID();
+		const write = async (): Promise<void> => {
+			await this.#ledger(ref).append({
+				kind: "reserve",
+				operationId,
+				amount: 0,
+				at: new Date().toISOString(),
+				revision: 0,
+				...attribution(resolved),
+			});
+			await this.settle(ref, operationId, usage, price);
+		};
+		this.#track(ref, operationId, write());
+	}
+
+	#track(ref: LedgerRef, operationId: string, write: Promise<void>): void {
+		const logged = write.catch(error =>
+			logger.warn("budget settle failed", { ledger: ref, operationId, error: String(error) }),
+		);
+		this.#settling.add(logged);
+		void logged.finally(() => this.#settling.delete(logged));
+	}
+
+	/** Resolves once every settle an admitted or recorded request started has been written. */
 	async flush(): Promise<void> {
 		await Promise.all(this.#settling);
 	}

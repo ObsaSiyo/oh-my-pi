@@ -29,16 +29,11 @@ export interface OperationTag {
 	readonly channel: OperationChannel;
 }
 
-interface OperationScope {
-	readonly channel: OperationChannel;
-	readonly parentOperationId?: string;
-}
-
-const scope = new AsyncLocalStorage<OperationScope>();
+const scope = new AsyncLocalStorage<OperationChannel>();
 
 /** Runs `run` so every model request it sends is attributed to `channel` (innermost scope wins). */
-export function withOperationChannel<T>(channel: OperationChannel, run: () => T, parentOperationId?: string): T {
-	return scope.run({ channel, parentOperationId }, run);
+export function withOperationChannel<T>(channel: OperationChannel, run: () => T): T {
+	return scope.run(channel, run);
 }
 
 /** `fn` with every call run inside {@link withOperationChannel}(`channel`). */
@@ -46,20 +41,25 @@ export function inOperationChannel<A extends unknown[], R>(
 	channel: OperationChannel,
 	fn: (...args: A) => R,
 ): (...args: A) => R {
-	return (...args) => scope.run({ channel }, () => fn(...args));
+	return (...args) => scope.run(channel, () => fn(...args));
 }
 
 /**
- * The tag of a request sent now: an enclosing {@link withOperationChannel} scope overrides the
- * sender's default channel; the sender's session id is kept.
+ * The tag of a request sent now. An enclosing `side:*` scope ({@link withOperationChannel}) always
+ * wins; a subagent's own requests stay `subagent` under any other scope (a parent's retry turn
+ * leaks its scope into in-process children); otherwise the scope (e.g. `retry`) overrides the
+ * sender's default. The sender's session id and parent operation are kept.
  */
 export function resolveOperationTag(defaults: Partial<OperationTag> | undefined): OperationTag {
 	const ambient = scope.getStore();
-	const parentOperationId = ambient?.parentOperationId ?? defaults?.parentOperationId;
+	const channel =
+		ambient?.startsWith("side:") || defaults?.channel !== "subagent"
+			? (ambient ?? defaults?.channel ?? "main")
+			: "subagent";
 	return {
-		channel: ambient?.channel ?? defaults?.channel ?? "main",
+		channel,
 		...(defaults?.sessionId !== undefined ? { sessionId: defaults.sessionId } : {}),
-		...(parentOperationId !== undefined ? { parentOperationId } : {}),
+		...(defaults?.parentOperationId !== undefined ? { parentOperationId: defaults.parentOperationId } : {}),
 	};
 }
 

@@ -224,7 +224,7 @@ describe("automated-turn pre-check uses the gate's reservation", () => {
 		});
 		const context = session.admissionContext();
 		expect(context.reservation?.tokens).toBeGreaterThan(100);
-		const refusal = await session.refuseAutomatedTurn("next", "Loop replay");
+		const refusal = await session.refuseAutomatedTurn("next", "Loop replay", "loop");
 		expect(refusal).toMatchObject({
 			gate: "workflow-envelope",
 			reason: expect.stringContaining("exceeds the admissible"),

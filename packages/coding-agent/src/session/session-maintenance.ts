@@ -90,6 +90,7 @@ import * as snapcompact from "@oh-my-pi/snapcompact";
 import * as fs from "node:fs/promises";
 import { writeArtifact } from "./artifacts";
 import { withOperationChannel } from "../budget/operation";
+import { type CostGateApi, measuredUsage } from "./cost-gate";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { PromptCacheStatus } from "../modes/view-model/status-line/host";
 import type { ModelRegistry } from "../config/model-registry";
@@ -557,6 +558,8 @@ export interface SessionMaintenanceHost {
 	/** Extension request hooks for summary requests sent outside {@link sideStreamFn}. */
 	requestHooks?: RequestHooks;
 	sideStreamFn: StreamFn;
+	/** The session tree's cost gate; compaction sent outside {@link sideStreamFn} is metered on it. */
+	costGate(): CostGateApi | undefined;
 	providerSessionState: Map<string, ProviderSessionState>;
 	/** Codex-only request preference from the live session setting. */
 	preferWebsockets(model: Model): boolean | undefined;
@@ -4632,6 +4635,17 @@ export class SessionMaintenance {
 	}
 
 	/**
+	 * Meters a compaction request sent outside the gated side stream (auto-compaction, remote
+	 * compaction) as one `side:compaction` ledger operation. Never admitted, so never refused.
+	 */
+	#meterCompaction(model: Model, message: AssistantMessage): void {
+		this.#host.costGate()?.recordOperation?.(model, measuredUsage(message), {
+			channel: "side:compaction",
+			sessionId: this.#host.sessionId(),
+		});
+	}
+
+	/**
 	 * History conversion for a summary request to `candidate`. A summary carries history as text, so when the
 	 * candidate or the session's model cannot see images, each summarized image is described first and its
 	 * description stands in for it.
@@ -4712,7 +4726,10 @@ export class SessionMaintenance {
 								journal?.(message);
 								return message;
 							},
-							onRemoteUsage: journal,
+							onRemoteUsage: message => {
+								journal?.(message);
+								this.#meterCompaction(candidate, message);
+							},
 						},
 					),
 				);
@@ -7311,9 +7328,13 @@ export class SessionMaintenance {
 												options => completeSimple(requestModel, requestContext, options),
 											);
 											journal?.(message);
+											this.#meterCompaction(requestModel, message);
 											return message;
 										},
-										onRemoteUsage: journal,
+										onRemoteUsage: message => {
+											journal?.(message);
+											this.#meterCompaction(candidate, message);
+										},
 									},
 								),
 							);

@@ -70,6 +70,9 @@ function serveCostGate(peer: WorkerPeer, subscriptions: PeerCleanups): RpcServe<
 		settle: async (gate, ledger, operationId, usage, price) => {
 			if (gate instanceof WorkflowGate) await gate.settle(ledger, operationId, usage, price);
 		},
+		recordOperation: (gate, price, usage, tag) => {
+			if (gate instanceof WorkflowGate) gate.recordPriced(price, usage, tag);
+		},
 		watchCap: (gate, listener) => {
 			const stop = subscriptions.track(
 				peer.threadId,

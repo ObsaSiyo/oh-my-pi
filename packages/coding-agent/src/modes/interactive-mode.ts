@@ -3068,7 +3068,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (vibeBlocksReset()) return this.disableLoopMode(vibeResetMessage, "failed");
 		// Budget admission: a refused replay is dropped and reported, and the loop stops (never completes).
 		const limit = this.loopLimit;
-		const refusal = await this.session.refuseAutomatedTurn(prompt, "Loop replay", {
+		const refusal = await this.session.refuseAutomatedTurn(prompt, "Loop replay", "loop", {
 			turnsRemaining: limit?.kind === "iterations" ? limit.remaining : undefined,
 			deadlineAt: limit?.kind === "duration" ? limit.deadlineMs : undefined,
 		});

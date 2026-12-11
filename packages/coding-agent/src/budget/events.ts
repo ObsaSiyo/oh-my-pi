@@ -15,6 +15,8 @@ export type BudgetEventKind =
 export interface BudgetEvent {
 	kind: BudgetEventKind;
 	workflowId?: string;
+	/** Root session of a cost-ledger (unlinked) operation. */
+	sessionId?: string;
 	operationId?: string;
 	gate?: string;
 	reason?: string;

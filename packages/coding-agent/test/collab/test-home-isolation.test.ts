@@ -38,7 +38,6 @@ const ISOLATED_DIR_ENV_KEYS = [
 	"PI_CONFIG_DIR",
 ] as const;
 const ORIGINAL_DIR_ENV = new Map(ISOLATED_DIR_ENV_KEYS.map(key => [key, process.env[key] ?? Bun.env[key]]));
-const realConfigDir = path.join(REAL_HOMEDIR, getConfigDirName());
 const cleanupPaths: string[] = [];
 
 async function tempDir(prefix: string): Promise<string> {
@@ -62,6 +61,8 @@ afterEach(async () => {
 
 describe("collab test home isolation", () => {
 	it("isolates host discovery and guest replicas inside installInMemoryRelay's temp home and removes it on uninstall", async () => {
+		// Read after beforeEach cleared the dir env (a test preload may set PI_CONFIG_DIR).
+		const realConfigDir = path.join(REAL_HOMEDIR, getConfigDirName());
 		const customAgentDir = path.join(await tempDir("omp-collab-agent-override-"), "agent");
 		setAgentDir(customAgentDir);
 
