@@ -1193,6 +1193,8 @@ export interface InteractiveModeContext {
 	cycleRoleModel(direction?: "forward" | "backward"): Promise<void>;
 	toggleToolOutputExpansion(): void;
 	setToolsExpanded(expanded: boolean): void;
+	/** Flip the dock expansion the subagent and Durable bots panels share; returns whether it is expanded now. */
+	toggleDockExpanded(): boolean;
 	toggleThinkingBlockVisibility(): void;
 	handlePlanModeCommand(
 		initialPrompt?: string,

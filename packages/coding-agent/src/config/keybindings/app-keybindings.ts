@@ -139,7 +139,7 @@ export const KEYBINDINGS = {
 	},
 	"app.tools.expand": {
 		defaultKeys: "ctrl+o",
-		description: "Expand tools",
+		description: "Expand tools; show or fold the Durable bots and subagent panels",
 	},
 	"app.tools.toggleVisibility": {
 		defaultKeys: "ctrl+shift+o",

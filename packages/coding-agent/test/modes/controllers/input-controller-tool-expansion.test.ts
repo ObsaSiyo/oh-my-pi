@@ -7,7 +7,12 @@ import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/typ
 
 describe("InputController tool output expansion", () => {
 	it.each([
-		["flips the reactive expansion flag", "detailed", true, "Tool output expansion: enabled"],
+		[
+			"flips the reactive expansion flag",
+			"detailed",
+			true,
+			"Tool output expansion: enabled · Durable bots and subagents: expanded",
+		],
 		["does not expand hidden tool activity and explains why", "hidden", false, expect.stringContaining("/settings")],
 	])("%s", (_name, toolActivity, expanded, status) => {
 		const showStatus = vi.fn();
@@ -16,6 +21,7 @@ describe("InputController tool output expansion", () => {
 			toolOutputExpanded: false,
 			keybindings: KeybindingsManager.inMemory(),
 			showStatus,
+			toggleDockExpanded: () => true,
 		} as unknown as InteractiveModeContext;
 		new InputController(ctx).toggleToolOutputExpansion();
 		expect(ctx.toolOutputExpanded).toBe(expanded);

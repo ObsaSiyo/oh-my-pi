@@ -210,6 +210,7 @@ export function createInputContext<C extends object = object, S extends object =
 		isBtwMode: false,
 		toolActivity: "detailed",
 		toolOutputExpanded: false,
+		toggleDockExpanded: vi.fn(() => true),
 		lastSigintTime: 0,
 		addMessageToChat: vi.fn(),
 		updatePendingMessagesDisplay: vi.fn(),

@@ -473,6 +473,7 @@ import { anyBots, defaultBotPanelDeps, loadBotDetail, loadBotPanel } from "../du
 import { reportTextView } from "./controllers/command-views";
 import { durableBotDetailText, durableBotsListText } from "./view-model/overlays/durable-bot-detail";
 import {
+	DockExpansion,
 	DurableBotsFeed,
 	deferredMaxRows,
 	durableBotLine,
@@ -1627,7 +1628,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	/** Rebuild the pinned jump list for a `display.pinnedAgents` change (an explicit change wins over click state). */
 	applyPinnedAgentsSetting(): void {
-		this.#pinnedHudOverride = undefined;
+		this.#dock?.reset();
 		this.#renderSubagentList();
 		this.#syncHudPills();
 	}
@@ -1662,8 +1663,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	#dictationStarting = false;
 	#micCursor: MicCursor | undefined;
 	#observerRegistry: SessionObserverRegistry;
-	/** Click override for the pinned jump-list density; undefined follows `display.pinnedAgents`. */
-	#pinnedHudOverride: boolean | undefined;
+	/** The dock expansion the subagent and Durable bots panels share (Ctrl+O and their click expanders). */
+	#dock: DockExpansion | undefined;
 	#eventBus?: EventBus;
 	#subagentEventBus?: EventBus;
 	#eventBusUnsubscribers: Array<() => void> = [];
@@ -1906,10 +1907,13 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.hud.pills.onOpenJobs = () => this.showJobsSheet();
 		this.hud.jobs.onOpen = id => this.showJobsSheet(id);
 		this.hud.subagents.onFocus = id => this.#focusSubagentFromHud(id);
-		this.hud.subagents.onToggle = () => this.#togglePinnedHudExpanded();
+		this.#dock = new DockExpansion(
+			this.hud.subagents,
+			this.hud.durableBots,
+			() => cfgDisplayPinnedAgents.get(settings) === "full",
+		);
 		this.hud.durableBots.onFocus = id =>
 			this.showDurableBots(id).catch((error: unknown) => this.showError(errorMessage(error)));
-		this.hud.durableBots.onToggle = () => this.hud.durableBots.expanded.set(!this.hud.durableBots.expanded.peek());
 		const botDeps = defaultBotPanelDeps();
 		const botsFeed = new DurableBotsFeed(this.hud.durableBots, {
 			root: botDeps.root,
@@ -2317,12 +2321,6 @@ export class InteractiveMode implements InteractiveModeContext {
 			return;
 		}
 		this.focusAgentSession(id).catch((error: unknown) => this.showStatus(errorMessage(error)));
-	}
-
-	#togglePinnedHudExpanded(): void {
-		const expanded = this.#pinnedHudOverride ?? cfgDisplayPinnedAgents.get(settings) === "full";
-		this.#pinnedHudOverride = !expanded;
-		this.#renderSubagentList();
 	}
 
 	#handleJudgmentBatchProgress(progress: JudgmentBatchProgress): void {
@@ -4410,7 +4408,8 @@ export class InteractiveMode implements InteractiveModeContext {
 				: subagentEntries(this.#observerRegistry.getSessions(), cfgTaskShowResolvedModelBadge.get(settings));
 		batch(() => {
 			hud.entries.set(entries);
-			hud.expanded.set(this.#pinnedHudOverride ?? mode === "full");
+			if (this.#dock) this.#dock.apply();
+			else hud.expanded.set(mode === "full");
 			hud.livePreview.set(cfgDisplaySubagentLivePreview.get(settings) && !agentPauseGate.paused);
 			hud.hubKey.set(actionKey("app.agents.hub", this.keybindings) || undefined);
 		});
@@ -8143,6 +8142,10 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	toggleToolOutputExpansion(): void {
 		this.#inputController.toggleToolOutputExpansion();
+	}
+
+	toggleDockExpanded(): boolean {
+		return this.#dock?.toggle() ?? false;
 	}
 
 	setToolsExpanded(expanded: boolean): void {

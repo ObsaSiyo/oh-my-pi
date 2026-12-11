@@ -32,6 +32,8 @@ export class DurableBotsHudModel {
 	readonly rows = signal<readonly BotPanelRow[]>([]);
 	/** Every bot listed (and a quiet list unfolded), with a `… show less` row. */
 	readonly expanded = signal(false);
+	/** Only the header line (the shared dock state is folded, see `DockExpansion`). */
+	readonly folded = signal(false);
 	/** A click on a bot's rows. */
 	onFocus: ((id: string) => void) | undefined;
 	/** A click on the expander or the folded header. */

@@ -3879,14 +3879,16 @@ export class InputController {
 	}
 
 	toggleToolOutputExpansion(): void {
+		// The same key flips the shared dock state: the Durable bots and subagent panels.
+		const dock = `Durable bots and subagents: ${this.ctx.toggleDockExpanded() ? "expanded" : "folded"}`;
 		if (this.ctx.toolActivity === "hidden") {
 			const visibilityKey = actionKey("app.tools.toggleVisibility", this.ctx.keybindings);
 			const visibilityHint = visibilityKey ? `${visibilityKey} or /settings` : "/settings";
-			this.ctx.showStatus(`Tool activity is hidden — show it with ${visibilityHint} before expanding`);
+			this.ctx.showStatus(`${dock} · Tool activity is hidden — show it with ${visibilityHint} before expanding`);
 			return;
 		}
 		this.setToolsExpanded(!this.ctx.toolOutputExpanded);
-		this.ctx.showStatus(`Tool output expansion: ${this.ctx.toolOutputExpanded ? "enabled" : "disabled"}`);
+		this.ctx.showStatus(`Tool output expansion: ${this.ctx.toolOutputExpanded ? "enabled" : "disabled"} · ${dock}`);
 	}
 
 	/** `app.tools.toggleVisibility`: tool activity detailed → concise → hidden → detailed. */

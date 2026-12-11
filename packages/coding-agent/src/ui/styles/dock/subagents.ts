@@ -9,6 +9,8 @@
  * live, dim with its ✔/✘ once done, `· 6.2s` in warning past five seconds);
  * then the dim expander. Every row is cut to the width. Clicks on an agent's
  * rows send `subagents.focus=<id>`, on the expander `subagents.toggle`.
+ * Folded (the shared dock state) only the header shows; a click on it sends
+ * `subagents.toggle`.
  */
 import type { UiNode } from "@oh-my-pi/pi-tui";
 import { type Block, defineRolePainter, EMPTY_BLOCK, type Hit, type PaintContext } from "@oh-my-pi/pi-tui/term/paint";
@@ -149,6 +151,10 @@ function paintSubagents(node: UiNode, cx: PaintContext): Block {
 	const gap = content - visibleWidth(title) - visibleWidth(hint);
 	const rows = ["", `${pad}${hint && gap >= 2 ? `${title}${" ".repeat(gap)}${hint}` : title}`];
 	const hits: Hit[] = [];
+	if (model.folded()) {
+		hits.push({ row: 1, col: 0, width: cx.width, height: 1, node, act: "subagents.toggle" });
+		return { rows, hits };
+	}
 	const forest = buildSubagentForest(entries);
 	const treeState = { items: 0, live: false };
 	limitSubagentForest(forest, layout.items, treeState, preview);

@@ -65,12 +65,14 @@ export class SubagentHudModel {
 	readonly entries = signal<readonly SubagentEntry[]>([]);
 	/** Every agent listed, with a `… show less` row. */
 	readonly expanded = signal(false);
+	/** Only the header line (the shared dock state is folded, see `DockExpansion`). */
+	readonly folded = signal(false);
 	readonly livePreview = signal(false);
 	/** The agent hub's key, shown right of the header. */
 	readonly hubKey = signal<string | undefined>(undefined);
 	/** A click on an agent's rows. */
 	onFocus: ((id: string) => void) | undefined;
-	/** A click on the expander row. */
+	/** A click on the expander row or the folded header. */
 	onToggle: (() => void) | undefined;
 }
 

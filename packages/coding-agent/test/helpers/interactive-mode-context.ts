@@ -386,6 +386,11 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 		set toolOutputExpanded(value: boolean) {
 			display.toolOutputExpanded.set(value);
 		},
+		/** The shared dock expansion (subagent and Durable bots panels): flips and reports. */
+		toggleDockExpanded: (() => {
+			let expanded = false;
+			return () => (expanded = !expanded);
+		})(),
 		get toolActivity() {
 			return display.toolActivity();
 		},

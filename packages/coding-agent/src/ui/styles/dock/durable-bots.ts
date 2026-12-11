@@ -5,7 +5,8 @@
  * (running accent, waiting warning, failed error, paused muted, idle dim),
  * the name bold, the state colored like its icon and the dim ` · ` trail;
  * a dim `└ activity` row under a bot that has one; then the dim expander.
- * Folded (every bot idle and quiet) only the header shows, with an idle count.
+ * Folded (the shared dock state, or every bot idle and quiet) only the header
+ * shows, the quiet one with an idle count.
  * Every row is cut to the width. Clicks on a bot's rows send
  * `durableBots.focus=<id>`, on the expander or folded header `durableBots.toggle`.
  */
@@ -72,10 +73,11 @@ function paintDurableBots(node: UiNode, cx: PaintContext): Block {
 	const pad = " ";
 	const now = cx.now();
 	const expanded = model.expanded();
-	const quiet = !expanded && durableBotsQuiet(bots, now);
+	const folded = model.folded();
+	const quiet = !expanded && !folded && durableBotsQuiet(bots, now);
 	const rows = ["", `${pad}${truncate(header(theme, bots, quiet), content)}`];
 	const hits: Hit[] = [];
-	if (quiet) {
+	if (quiet || folded) {
 		hits.push({ row: 1, col: 0, width: cx.width, height: 1, node, act: "durableBots.toggle" });
 		return { rows, hits };
 	}
