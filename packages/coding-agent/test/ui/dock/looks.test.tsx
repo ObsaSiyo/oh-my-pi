@@ -477,6 +477,26 @@ describe("status row", () => {
 		expect(busy[1]).toMatch(/^ {2}F5 to retry +TODO 0\/1 · ☐ Write it$/);
 	});
 
+	test("an auto-hidden finished todo leaves a count and reveal hint; empty or open plans do not", () => {
+		const todo = new TodoHudModel();
+		const status = new StatusHudModel(todo);
+		todo.hidden.set(true);
+		expect(todo.hiddenSummary()).toBeUndefined();
+		todo.phases.set([
+			{
+				name: "Plan",
+				tasks: [
+					{ content: "A", status: "completed" },
+					{ content: "B", status: "abandoned" },
+				],
+			},
+		]);
+		expect(todo.hiddenSummary()).toBe("TODO 2/2 done · /todo expand");
+		expect(paint(() => <StatusHud model={status} />).rows.join("\n")).toContain("TODO 2/2 done · /todo expand");
+		todo.hidden.set(false);
+		expect(todo.hiddenSummary()).toBeUndefined();
+	});
+
 	test("the idle trailer keeps the styling it arrives with (the band title's faint italics)", () => {
 		const status = new StatusHudModel();
 		const title = "\x1b[2;3mParity session\x1b[23;22m";

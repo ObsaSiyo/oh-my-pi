@@ -39,6 +39,12 @@ function paintActivity(node: UiNode, cx: PaintContext): Block {
 		const lead = lines.length > 1 ? lines.slice(0, -1) : [""];
 		return { rows: [...lead, dockRight(lines.at(-1) ?? "", right, cx.width)] };
 	}
+	const hint = todo?.hiddenSummary();
+	if (hint) {
+		const lines = block.rows;
+		const lead = lines.length > 1 ? lines.slice(0, -1) : [""];
+		return { rows: [...lead, dockRight(lines.at(-1) ?? "", cx.theme.fg("dim", hint), cx.width)] };
+	}
 	if (block.rows.length > 0) return block;
 	const trailer = model.idleTrailer();
 	if (!trailer) return EMPTY_BLOCK;

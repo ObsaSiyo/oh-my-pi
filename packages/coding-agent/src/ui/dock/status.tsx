@@ -85,7 +85,8 @@ export class StatusHudModel {
 	readonly occupied: Accessor<boolean> = () =>
 		this.current() !== undefined ||
 		this.idleTrailer() !== undefined ||
-		(this.todo?.compact() === true && this.todo.window() !== undefined);
+		(this.todo?.compact() === true && this.todo.window() !== undefined) ||
+		this.todo?.hiddenSummary() !== undefined;
 }
 
 /** See the module docs. */
@@ -117,6 +118,7 @@ export function StatusHud(props: { readonly model: StatusHudModel; readonly now?
 				model.current() !== undefined ||
 				model.trayCaption() !== undefined ||
 				model.todo?.window() !== undefined ||
+				model.todo?.hiddenSummary() !== undefined ||
 				model.traySeat()
 					? "omp.hud.activity"
 					: undefined

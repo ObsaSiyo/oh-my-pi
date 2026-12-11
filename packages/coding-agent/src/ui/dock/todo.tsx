@@ -53,6 +53,17 @@ export class TodoHudModel {
 	readonly window: Accessor<TodoWindow | undefined> = computed(() =>
 		this.hidden() ? undefined : todoWindow(this.phases(), this.expanded(), this.descriptions()),
 	);
+
+	/**
+	 * What stands in for a dismissed plan: the closed count and the reveal command.
+	 * Display only; the canonical tasks are untouched. Undefined unless hidden with tasks.
+	 */
+	readonly hiddenSummary: Accessor<string | undefined> = computed(() => {
+		if (!this.hidden()) return undefined;
+		const tasks = this.phases().flatMap(phase => phase.tasks);
+		if (tasks.length === 0) return undefined;
+		return `TODO ${tasks.filter(isClosedTodo).length}/${tasks.length} done · /todo expand`;
+	});
 }
 
 /** One stage of the window. */
@@ -252,7 +263,12 @@ export function TodoChecklist(props: { readonly model: TodoHudModel }): JSXNode 
 	const model = props.model;
 	return () => {
 		const view = model.window();
-		if (!view) return undefined;
+		if (!view) {
+			const hint = model.hiddenSummary();
+			return hint === undefined ? undefined : (
+				<text key="todo-hidden" role="omp.hud.todo.hidden" text={hint} wrap="none" truncate="end" />
+			);
+		}
 		return <checklist key="todo" phases={todoChecklistPhases(view)} mode="hud" role="omp.hud.todo" />;
 	};
 }
