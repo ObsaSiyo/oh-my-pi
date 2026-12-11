@@ -46,6 +46,11 @@ export interface CostGateApi {
 	readonly capped: boolean;
 	/** Calls `onChange` after `session.maxCost` changes; returns the unsubscribe. */
 	onCapChange(onChange: () => void): () => void;
+	/**
+	 * Calls `onWarning` when the tree's spend first crosses `session.warnCost` (any session in the
+	 * tree may have charged it); returns the unsubscribe.
+	 */
+	onWarning(onWarning: (info: CostWarningInfo) => void): () => void;
 	/** The refusal for the next model request, or `undefined` to send it. */
 	check(): CostCapRefusal | undefined;
 	/** Throws {@link CostCapError} when the next model request must not be sent. */
@@ -84,6 +89,7 @@ export class CostGate implements CostGateApi {
 	readonly #warn: (message: string, info: CostWarningInfo) => void;
 	#spent: number;
 	#warned: boolean;
+	readonly #warningListeners = new Set<(info: CostWarningInfo) => void>();
 
 	constructor(settings: Settings, recordedSpend: number, warn: (message: string, info: CostWarningInfo) => void) {
 		this.#settings = settings;
@@ -106,6 +112,14 @@ export class CostGate implements CostGateApi {
 	/** Calls `onChange` after `session.maxCost` changes in the gate's settings; returns the unsubscribe. */
 	onCapChange(onChange: () => void): () => void {
 		return cfgSessionMaxCost.listen(this.#settings, () => onChange());
+	}
+
+	/** Listeners run after the root's own warning; subagent sessions sharing the gate use them. */
+	onWarning(onWarning: (info: CostWarningInfo) => void): () => void {
+		this.#warningListeners.add(onWarning);
+		return () => {
+			this.#warningListeners.delete(onWarning);
+		};
 	}
 
 	/** The refusal for the next model request, or `undefined` to send it. */
@@ -131,10 +145,18 @@ export class CostGate implements CostGateApi {
 		const warnCost = cfgSessionWarnCost.get(this.#settings);
 		if (this.#warned || warnCost === undefined || this.#spent < warnCost) return;
 		this.#warned = true;
+		const info = { spentUsd: this.#spent, warnUsd: warnCost, maxUsd: cfgSessionMaxCost.get(this.#settings) };
 		this.#warn(
 			`Cost warning: this session has spent ${usd(this.#spent)}, past its ${usd(warnCost)} warning threshold (--warn-cost / session.warnCost).`,
-			{ spentUsd: this.#spent, warnUsd: warnCost, maxUsd: cfgSessionMaxCost.get(this.#settings) },
+			info,
 		);
+		for (const listener of Array.from(this.#warningListeners)) {
+			try {
+				listener(info);
+			} catch {
+				// A listener never breaks the charge.
+			}
+		}
 	}
 
 	/** Records the response's cost once the provider finishes producing it. */

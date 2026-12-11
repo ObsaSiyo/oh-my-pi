@@ -1,4 +1,5 @@
 import { scheduler } from "node:timers/promises";
+import { hookRequest, type RequestHooks } from "./request-hooks";
 import {
 	Agent,
 	type AgentMessage,
@@ -544,6 +545,8 @@ export interface AdvisorMessageDeliveryOptions {
 /** Session capabilities borrowed by the advisor controller. */
 export interface SessionAdvisorsHost {
 	agent: Agent;
+	/** Extension request hooks for advisor summary requests sent outside the advisor stream. */
+	requestHooks?: RequestHooks;
 	sessionManager: SessionManager;
 	settings: Settings;
 	modelRegistry: ModelRegistry;
@@ -2928,7 +2931,13 @@ export class SessionAdvisors {
 						codexCompaction,
 						// The default transport, wrapped so every provider attempt is journaled.
 						completeImpl: async (requestModel, requestContext, requestOptions) => {
-							const message = await completeSimple(requestModel, requestContext, requestOptions);
+							const message = await hookRequest(
+								this.#host.requestHooks,
+								"advisor_summary",
+								requestModel,
+								requestOptions,
+								options => completeSimple(requestModel, requestContext, options),
+							);
 							journal?.(message);
 							return message;
 						},

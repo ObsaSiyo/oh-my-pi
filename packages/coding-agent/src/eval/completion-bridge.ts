@@ -12,6 +12,8 @@
  * in, text (or, with `schema`, a structured object) out.
  */
 
+import { CostCapError } from "../session/cost-gate";
+import { admitHookedRequest, forwardRequestFrames } from "../session/request-hooks";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type } from "@oh-my-pi/omptype";
@@ -485,6 +487,11 @@ async function executeCompletion(
 		// The session's cost cap covers completions a cell makes, attempt by attempt.
 		const refusal = session.costGate?.check();
 		if (refusal) throw new ToolError(refusal.message);
+		try {
+			await admitHookedRequest(session.requestHooks, "eval", model, signal);
+		} catch (error) {
+			throw error instanceof CostCapError ? new ToolError(error.message) : error;
+		}
 		attempt = {
 			model: formatModelStringWithRouting(model),
 			effort: candidate.disableReasoning ? "off" : (candidate.reasoning ?? null),
@@ -510,7 +517,7 @@ async function executeCompletion(
 					messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }],
 					tools,
 				},
-				{
+				forwardRequestFrames(session.requestHooks, "eval", model, {
 					apiKey: registry.resolver(model, session.getSessionId?.() ?? undefined),
 					signal,
 					reasoning: candidate.reasoning,
@@ -523,7 +530,7 @@ async function executeCompletion(
 						rawBuffer.recordEvent(event, model);
 						session.rawSseDebugBuffer?.recordEvent(event, model);
 					},
-				},
+				}),
 				{ telemetry, oneshotKind: "eval_completion" },
 			);
 			session.costGate?.record(response.usage.cost.total);

@@ -1,4 +1,5 @@
 import { type Agent, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import type { RequestHooks } from "./request-hooks";
 import type { Model, ProviderSessionState, ServiceTier, ServiceTierByFamily, ServiceTierFamily } from "@oh-my-pi/pi-ai";
 import {
 	Effort,
@@ -135,6 +136,8 @@ export function serviceTierForModel(
 
 /** Capabilities borrowed from the owning AgentSession. */
 export interface ModelControlsHost {
+	/** Extension hooks for the auto-thinking judgment's requests. */
+	readonly requestHooks?: RequestHooks;
 	agent: Agent;
 	settings: Settings;
 	modelRegistry: ModelRegistry;
@@ -771,6 +774,7 @@ export class ModelControls {
 							if (entryId) usageOwner.parentId = entryId;
 						},
 						telemetry: this.#host.agent.telemetry,
+						requestHooks: this.#host.requestHooks,
 					},
 				);
 			} catch (error) {

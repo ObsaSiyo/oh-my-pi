@@ -106,6 +106,7 @@ import { type ArtifactManagerApi, writeArtifact } from "../session/artifacts";
 import { ASYNC_RESULT_MESSAGE_TYPE } from "../session/async-job-delivery";
 import type { AuthStorage } from "../session/auth-storage";
 import { type CostCapRefusal, CostCapError, type CostGateApi } from "../session/cost-gate";
+import type { RequestHooks } from "../session/request-hooks";
 import { type ContinuingSubagents, INTERRUPTED_TURN_ERROR } from "../session/exit-diagnostics";
 import { SKILL_PROMPT_MESSAGE_TYPE, usageContextTokens } from "../session/messages";
 import type { CompletionJournal } from "../session/model-usage-journal";
@@ -494,6 +495,8 @@ export interface ExecutorOptions {
 	cwd: string;
 	/** Cost gate of the parent session tree; the subagent's requests count toward it. */
 	costGate?: CostGateApi;
+	/** Extension request hooks of the parent session: its pre-spawn judgments run `request_admission`. */
+	requestHooks?: RequestHooks;
 	/** Additional workspace directories to seed on the subagent session (multi-root). */
 	additionalDirectories?: string[];
 	/** Exact provider credential resolver inherited from the parent session. */
@@ -1568,6 +1571,8 @@ interface RunMonitorArgs {
 	parentActiveProvider?: string;
 	/** See {@link ExecutorOptions.journalTaskLabel}. */
 	journalTaskLabel?: CompletionJournal;
+	/** See {@link ExecutorOptions.requestHooks}; the label request runs under them as `"title"`. */
+	requestHooks?: RequestHooks;
 	modelOverride?: string | string[];
 	/** Explicit pre-expansion model role alias selected for this run. */
 	modelRole?: string;
@@ -2175,6 +2180,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 			args.parentActiveModelPattern,
 			args.parentActiveProvider,
 			args.journalTaskLabel,
+			args.requestHooks,
 		)
 			.then(label => {
 				if (!label || abortSignal.aborted || progress.description) return;
@@ -5643,6 +5649,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		parentActiveModelPattern: options.parentActiveModelPattern,
 		parentActiveProvider: options.parentActiveProvider,
 		journalTaskLabel: options.journalTaskLabel,
+		requestHooks: options.requestHooks,
 		modelOverride,
 		modelRole,
 		modelRoute: options.modelRoute,
@@ -6005,6 +6012,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 								sessionId: id,
 								signal: abortSignal,
 								onUsage: usage => judgmentUsage.push(usage),
+								requestHooks: options.requestHooks,
 								telemetry: subagentTelemetry,
 							}),
 						));

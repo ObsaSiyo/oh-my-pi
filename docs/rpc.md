@@ -164,6 +164,7 @@ Important edge behavior from runtime:
 - `{ id?, type: "set_host_uri_schemes", schemes: RpcHostUriSchemeDefinition[] }`
 - `{ id?, type: "set_subagent_subscription", level: "off" | "progress" | "events" }`
 - `{ id?, type: "set_event_filter", events: string[] | null, messageUpdates?: "full" | "delta" }`
+- `{ id?, type: "set_hook_events", types: string[] | null }`
 - `{ id?, type: "get_subagents" }`
 - `{ id?, type: "get_subagent_messages", subagentId?: string, sessionFile?: string, fromByte?: number }`
 - `{ id?, type: "cancel_subagent", subagentId: string }`
@@ -787,6 +788,10 @@ The corresponding `get_state` result reports the same computed state:
 	"data": { "enabled": true }
 }
 ```
+
+### `set_hook_events` payload
+
+`set_hook_events` forwards extension hook events (the `pi.on` events listed under "Subagent lifecycle" and after it in [extensions.md](./extensions.md), e.g. `subagent_start`, `job_end`, `todos_changed`, `loop_iteration`, `dialog_opened`) as unsolicited `{ "type": "hook_event", "event": { "type": ..., ... } }` frames. Off by default; `null` (or `[]`) turns it off. Unknown type names fail the command. The response echoes `{ types }`. `hook_event` frames are not session events, so `set_event_filter` never drops them. In RPC mode, `loop_iteration` comes from `loop_start` replays and `dialog_opened`/`dialog_closed` from the extension UI requests the host answers; `automation_request` never fires (RPC has no `omp automation` endpoint).
 
 ### `set_todos` payload
 

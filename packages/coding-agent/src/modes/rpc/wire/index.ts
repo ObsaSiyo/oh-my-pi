@@ -84,6 +84,7 @@ const notificationDefs = {
 			"SessionInfoUpdateEvent",
 			"ConfigUpdateEvent",
 			"RpcFrameErrorEvent",
+			"HookEventFrame",
 			"RpcAgentEvent",
 		].join(" | "),
 		"Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`.",

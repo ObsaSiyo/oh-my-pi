@@ -86,6 +86,8 @@ export interface RequestAdmissionEvent {
 	spentUsd: number;
 	/** `session.maxCost`, when set. */
 	maxUsd?: number;
+	/** What the request is for: `"main"`, `"side"`, `"advisor"`, `"advisor_summary"`, `"compaction"`, `"smolscan"`, `"title"`, `"edit_repair"`, `"magic_edit"`, `"judgment"`, `"eval"`, `"skill_description"`, `"image_question"`, `"vision_fallback"`. */
+	purpose?: string;
 }
 
 export interface RequestAdmissionResult {
@@ -100,9 +102,9 @@ export interface RequestAdmissionResult {
 // ============================================================================
 
 /**
- * One raw streamed response frame of a main-loop request (SSE event or synthesized WebSocket
+ * One raw streamed response frame of a model request (SSE event or synthesized WebSocket
  * message). Keep-alives are skipped. Observation only: frames cannot be changed. Emitted only
- * while an extension listens; frames are not redacted, so treat them as sensitive.
+ * while an extension listens; `data` passes credential redaction, but treat frames as sensitive.
  */
 export interface ProviderFrameEvent {
 	type: "provider_frame";
@@ -112,6 +114,8 @@ export interface ProviderFrameEvent {
 	model: string;
 	event: string | null;
 	data: string;
+	/** What the request is for (see {@link RequestAdmissionEvent.purpose}); non-main requests number `requestId` from their own sequence. */
+	purpose?: string;
 }
 
 // ============================================================================
@@ -275,3 +279,35 @@ export type HookEvent =
 	| DialogOpenedEvent
 	| DialogClosedEvent
 	| AutomationRequestEvent;
+
+/** Every {@link HookEvent} type; the mapped type keeps it complete at compile time. */
+const HOOK_EVENT_TYPE_SET: { readonly [K in HookEvent["type"]]: true } = {
+	subagent_start: true,
+	subagent_progress: true,
+	subagent_end: true,
+	cost_warning: true,
+	cost_cap_refused: true,
+	request_admission: true,
+	provider_frame: true,
+	job_start: true,
+	job_end: true,
+	todos_changed: true,
+	queue_update: true,
+	schedule_added: true,
+	schedule_due: true,
+	schedule_dropped: true,
+	loop_iteration: true,
+	model_changed: true,
+	thinking_level_changed: true,
+	irc_message: true,
+	dialog_opened: true,
+	dialog_closed: true,
+	automation_request: true,
+};
+
+/** Runtime list of every {@link HookEvent} type (RPC `set_hook_events` validates against it). */
+export const HOOK_EVENT_TYPES = Object.keys(HOOK_EVENT_TYPE_SET) as readonly HookEvent["type"][];
+
+export function isHookEventType(type: string): type is HookEvent["type"] {
+	return Object.hasOwn(HOOK_EVENT_TYPE_SET, type);
+}

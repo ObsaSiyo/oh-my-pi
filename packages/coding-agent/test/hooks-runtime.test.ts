@@ -6,7 +6,11 @@ import type { AgentSession } from "../src/session/agent-session";
 import { PromptScheduler, type ScheduledPromptsEntryData } from "../src/session/scheduled-prompts";
 import type { ObservableSession } from "../src/task/session-observer-registry";
 
-function setup() {
+function setup(
+	initialJobs: AsyncJob[] = [],
+	shared?: { jobs: AsyncJob[]; listeners: Set<() => void> },
+	agentId?: string,
+) {
 	const events: ExtensionEvent[] = [];
 	const runner = { hasHandlers: () => true, emit: async (e: ExtensionEvent) => void events.push(e) };
 	const subs = new Map<string, ObservableSession>();
@@ -19,8 +23,8 @@ function setup() {
 			return () => obsListeners.delete(cb);
 		},
 	};
-	const jobs: AsyncJob[] = [];
-	const jobListeners = new Set<() => void>();
+	const jobs: AsyncJob[] = shared?.jobs ?? [...initialJobs];
+	const jobListeners = shared?.listeners ?? new Set<() => void>();
 	const manager = {
 		getAllJobs: () => jobs,
 		onJobsChanged: (cb: () => void) => {
@@ -46,6 +50,7 @@ function setup() {
 	});
 	const session = {
 		sessionFile: undefined,
+		getAgentId: () => agentId,
 		sessionManager: { getSessionId: () => "root" },
 		subagentObservers: observers,
 		asyncJobManager: manager,
@@ -55,6 +60,7 @@ function setup() {
 	return {
 		events,
 		detach,
+		shared: { jobs, listeners: jobListeners },
 		scheduler,
 		delivered,
 		persisted: () => persisted,
@@ -118,6 +124,44 @@ describe("runtime hooks", () => {
 		const end = t.events[1] as Extract<ExtensionEvent, { type: "job_end" }>;
 		expect(end).toMatchObject({ type: "job_end", status: "completed", durationMs: 20 });
 		expect(end.output!.length).toBeLessThanOrEqual(4000);
+		t.detach();
+	});
+
+	it("pairs job_end with job_start for a job first seen finished", () => {
+		const t = setup();
+		t.addJob({ id: "J2", type: "bash", status: "failed", label: "x", startTime: 1, endTime: 2 });
+		expect(t.events.map(e => e.type)).toEqual(["job_start", "job_end"]);
+		t.detach();
+	});
+
+	it("announces jobs running at attach and skips finished ones", () => {
+		const running = { id: "R", type: "task", status: "running", label: "r", startTime: 1 } as AsyncJob;
+		const done = { id: "D", type: "bash", status: "completed", label: "d", startTime: 1, endTime: 2 } as AsyncJob;
+		const t = setup([running, done]);
+		expect(t.events).toEqual([{ type: "job_start", jobId: "R", jobType: "task", label: "r" }]);
+		Object.assign(running, { status: "completed", endTime: 5 });
+		t.changeJobs();
+		expect(t.events.map(e => e.type)).toEqual(["job_start", "job_end"]);
+		expect(t.events[1]).toMatchObject({ jobId: "R", status: "completed" });
+		t.detach();
+	});
+
+	it("reports a shared job manager's jobs only in the owning session", () => {
+		const root = setup();
+		const sub = setup([], root.shared, "Sub1");
+		root.addJob({ id: "T", type: "task", status: "running", label: "t", startTime: 1, ownerId: "Main" });
+		root.addJob({ id: "S", type: "bash", status: "running", label: "s", startTime: 1, ownerId: "Sub1" });
+		expect(root.events.map(e => (e as { jobId: string }).jobId)).toEqual(["T"]);
+		expect(sub.events.map(e => (e as { jobId: string }).jobId)).toEqual(["S"]);
+		root.detach();
+		sub.detach();
+	});
+
+	it("does not re-report subagents in a subagent session sharing the observers", () => {
+		const t = setup([], undefined, "Sub1");
+		t.setSub({ id: "Sub1", kind: "subagent", label: "Sub1", status: "active", lastUpdate: 0 });
+		t.setSub({ id: "Sib", kind: "subagent", label: "Sib", status: "active", lastUpdate: 0 });
+		expect(t.events).toEqual([]);
 		t.detach();
 	});
 

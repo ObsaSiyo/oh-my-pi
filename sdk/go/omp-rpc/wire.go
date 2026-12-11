@@ -4986,6 +4986,33 @@ func (v IrcMessageEvent) MarshalJSON() ([]byte, error) {
 	return encodeObject(plain(v), `"type":"irc_message"`, nil)
 }
 
+// An extension hook event forwarded after `set_hook_events` selected its type.
+type HookEventFrame struct {
+	// The extension hook event (`type` plus its fields), as `pi.on` handlers receive it.
+	Event map[string]json.RawMessage `json:"event"`
+}
+
+func (v *HookEventFrame) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "HookEventFrame", v.decodeFrom)
+}
+
+func (v *HookEventFrame) decodeFrom(raw map[string]json.RawMessage) error {
+	var out HookEventFrame
+	d := fieldDecoder{raw: raw, owner: "HookEventFrame"}
+	d.constant("type", "hook_event")
+	d.required("event", &out.Event)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+func (v HookEventFrame) MarshalJSON() ([]byte, error) {
+	type plain HookEventFrame
+	return encodeObject(plain(v), `"type":"hook_event"`, nil)
+}
+
 type NoticeEvent struct {
 	Level   NotifyType `json:"level"`
 	Message string     `json:"message"`
@@ -7405,6 +7432,7 @@ func (CommandOutputEvent) isRpcNotification()           {}
 func (SessionInfoUpdateEvent) isRpcNotification()       {}
 func (ConfigUpdateEvent) isRpcNotification()            {}
 func (RpcFrameErrorEvent) isRpcNotification()           {}
+func (HookEventFrame) isRpcNotification()               {}
 func (AgentStartEvent) isRpcNotification()              {}
 func (AgentEndEvent) isRpcNotification()                {}
 func (TurnStartEvent) isRpcNotification()               {}
@@ -7498,6 +7526,8 @@ func (v *RpcNotification) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[ConfigUpdateEvent](raw)
 	case "rpc_frame_error":
 		value, err = decodeVariant[RpcFrameErrorEvent](raw)
+	case "hook_event":
+		value, err = decodeVariant[HookEventFrame](raw)
 	case "agent_start":
 		value, err = decodeVariant[AgentStartEvent](raw)
 	case "agent_end":
@@ -7616,6 +7646,7 @@ func (CommandOutputEvent) isRpcServerFrame()           {}
 func (SessionInfoUpdateEvent) isRpcServerFrame()       {}
 func (ConfigUpdateEvent) isRpcServerFrame()            {}
 func (RpcFrameErrorEvent) isRpcServerFrame()           {}
+func (HookEventFrame) isRpcServerFrame()               {}
 func (AgentStartEvent) isRpcServerFrame()              {}
 func (AgentEndEvent) isRpcServerFrame()                {}
 func (TurnStartEvent) isRpcServerFrame()               {}
@@ -7719,6 +7750,8 @@ func (v *RpcServerFrame) UnmarshalJSON(data []byte) error {
 		value, err = decodeVariant[ConfigUpdateEvent](raw)
 	case "rpc_frame_error":
 		value, err = decodeVariant[RpcFrameErrorEvent](raw)
+	case "hook_event":
+		value, err = decodeVariant[HookEventFrame](raw)
 	case "agent_start":
 		value, err = decodeVariant[AgentStartEvent](raw)
 	case "agent_end":
@@ -8041,6 +8074,25 @@ func (v *SetEventFilterResult) decodeFrom(raw map[string]json.RawMessage) error 
 	d := fieldDecoder{raw: raw, owner: "SetEventFilterResult"}
 	d.nullable("events", &out.Events)
 	d.optional("messageUpdates", &out.MessageUpdates)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type SetHookEventsResult struct {
+	Types []string `json:"types"`
+}
+
+func (v *SetHookEventsResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "SetHookEventsResult", v.decodeFrom)
+}
+
+func (v *SetHookEventsResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out SetHookEventsResult
+	d := fieldDecoder{raw: raw, owner: "SetHookEventsResult"}
+	d.nullable("types", &out.Types)
 	if d.err != nil {
 		return d.err
 	}
@@ -8820,6 +8872,18 @@ func (c Commands) SetEventFilter(ctx context.Context, p SetEventFilterCommand) (
 	var out SetEventFilterResult
 	err := c.call(ctx, "set_event_filter", p, 0, &out)
 	return out.Events, err
+}
+
+// SetHookEventsCommand holds the parameters of "set_hook_events".
+type SetHookEventsCommand struct {
+	Types []string `json:"types"`
+}
+
+// SetHookEvents sends "set_hook_events": Forward the listed extension hook events (`subagent_start`, `loop_iteration`, `dialog_opened`, ...) as `hook_event` frames; null turns forwarding off (the default).
+func (c Commands) SetHookEvents(ctx context.Context, p SetHookEventsCommand) ([]string, error) {
+	var out SetHookEventsResult
+	err := c.call(ctx, "set_hook_events", p, 0, &out)
+	return out.Types, err
 }
 
 // GetSubagents sends "get_subagents": List running subagents.

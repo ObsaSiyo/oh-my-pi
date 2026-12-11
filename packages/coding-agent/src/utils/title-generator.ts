@@ -1,6 +1,8 @@
 /**
  * Generate session titles using a smol, fast model.
  */
+import { CostCapError } from "../session/cost-gate";
+import { hookRequest, type RequestHooks } from "../session/request-hooks";
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -256,6 +258,8 @@ export function unmeteredMessage(model: Model<Api>, text: string): AssistantMess
  * @param onUsage Optional reporter for every title attempt the provider billed
  *   and for a local model's title, so the caller can journal the request on
  *   the session's cost ledger.
+ * @param requestHooks The session's extension hooks: each title attempt runs `request_admission`
+ *   and `provider_frame` with purpose `"title"`; a refusal leaves the session untitled.
  */
 export async function generateSessionTitle(
 	firstMessage: string,
@@ -268,6 +272,7 @@ export async function generateSessionTitle(
 	signal?: AbortSignal,
 	credentialSourceSessionId?: string,
 	onUsage?: TitleUsageReporter,
+	requestHooks?: RequestHooks,
 ): Promise<string | null> {
 	// Defer titling for greetings / acknowledgements / empty input. The default
 	// tiny title model can't reliably decline trivial input, so this happens
@@ -297,6 +302,7 @@ export async function generateSessionTitle(
 			titleSystemPrompt,
 			credentialSourceSessionId,
 			onUsage,
+			requestHooks,
 		);
 	}
 
@@ -356,6 +362,7 @@ async function generateTitleOnlineWithModels(
 	customSystemPrompt?: string,
 	credentialSourceSessionId?: string,
 	onUsage?: TitleUsageReporter,
+	requestHooks?: RequestHooks,
 ): Promise<string | null> {
 	const titleSystemPrompt = customSystemPrompt?.trim() || undefined;
 	// The model is always asked to wrap the title in `<title>...</title>` and
@@ -424,12 +431,10 @@ async function generateTitleOnlineWithModels(
 
 			const response = await retryTransientCompletion(
 				async () => {
-					const message = await completeSimple(
+					const message = await hookRequest(
+						requestHooks,
+						"title",
 						model,
-						{
-							systemPrompt,
-							messages,
-						},
 						{
 							apiKey: registry.resolver(model, sessionId),
 							sessionId,
@@ -443,6 +448,7 @@ async function generateTitleOnlineWithModels(
 							metadata,
 							signal,
 						},
+						options => completeSimple(model, { systemPrompt, messages }, options),
 					);
 					// Every attempt that reached the provider was billed, failures included,
 					// so a transient retry must not discard the attempt it replaced.
@@ -494,6 +500,8 @@ async function generateTitleOnlineWithModels(
 
 			return title;
 		} catch (err) {
+			// An extension refused the request: a refused session stays untitled, as at the cost cap.
+			if (err instanceof CostCapError) return null;
 			if (signal?.aborted || (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError"))) {
 				logger.debug("title-generator: aborted", {
 					...modelContext,

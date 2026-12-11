@@ -1,4 +1,5 @@
 import { Database, type Statement } from "bun:sqlite";
+import { admitHookedRequest, forwardRequestFrames, type RequestHooks } from "../session/request-hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type AgentTelemetry, instrumentedCompleteSimple } from "@oh-my-pi/pi-agent-core";
@@ -69,6 +70,8 @@ export function createSkillDescriptionCompressor(
 		sessionId?: string;
 		getTelemetry?: () => AgentTelemetry | undefined;
 		getCostGate?: () => CostGateApi | undefined;
+		/** Extension hooks: each request runs `request_admission`/`provider_frame` with purpose `"skill_description"`. */
+		getRequestHooks?: () => RequestHooks | undefined;
 		getSessionProvider?: () => string | undefined;
 		usageLedger?: Partial<ModelUsageLedger>;
 		purpose?: string;
@@ -122,6 +125,8 @@ export function createSkillDescriptionCompressor(
 			if (!apiKey) throw new Error(`No credential for ${model.provider}/${model.id}`);
 			const gate = options.getCostGate?.();
 			gate?.admit();
+			const hooks = options.getRequestHooks?.();
+			await admitHookedRequest(hooks, "skill_description", model);
 			// A refusal inside a provider's retry loop aborts the request, so no retry
 			// layer (`fetchWithRetry`, SDK clients) treats it as a transient network error.
 			const refused = new AbortController();
@@ -140,7 +145,7 @@ export function createSkillDescriptionCompressor(
 					{
 						messages: [{ role: "user", content: request, timestamp: Date.now() }],
 					},
-					{
+					forwardRequestFrames(hooks, "skill_description", model, {
 						apiKey: registry.resolver(model, options.sessionId),
 						sessionId: options.sessionId,
 						maxTokens: 1024,
@@ -153,7 +158,7 @@ export function createSkillDescriptionCompressor(
 							gate?.record(message.usage.cost.total);
 							journal?.(message, request);
 						},
-					},
+					}),
 					{ telemetry: options.getTelemetry?.(), oneshotKind: options.oneshotKind ?? "skill_description" },
 				);
 			} catch (error) {

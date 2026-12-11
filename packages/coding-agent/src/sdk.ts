@@ -245,7 +245,9 @@ import {
 	discoverSessionAuthStorage as discoverAuthStorage,
 } from "./session/auth-broker-config";
 import type { AuthStorage } from "./session/auth-storage";
-import { CostCapError, type CostCapRefusal, type CostGateApi, guardStreamFn } from "./session/cost-gate";
+import { redactPayload } from "./automation/redact";
+import { CostCapError, type CostGateApi, guardStreamFn } from "./session/cost-gate";
+import { admitRequestThroughExtensions, type RequestHooks, withRequestHooks } from "./session/request-hooks";
 import type { RequestMonitor } from "./session/request-trace";
 import { cfgSessionMaxCost } from "./session/settings";
 import {
@@ -1860,34 +1862,12 @@ function skillMutationFromDetails(
 	return { name, action };
 }
 
-type RequestHookRunner = Pick<ExtensionRunner, "hasHandlers" | "emit" | "emitRequestAdmission">;
-
-/**
- * Runs `request_admission` for a main-loop request. A block becomes a {@link CostCapRefusal}
- * (reported like a `session.maxCost` stop) and emits `cost_cap_refused` with the blocking gate.
- */
-export async function admitRequestThroughExtensions(
-	runner: RequestHookRunner,
-	model: { provider: string; id: string },
-	spentUsd: number,
-	maxUsd: number | undefined,
-	signal?: AbortSignal,
-): Promise<CostCapRefusal | undefined> {
-	const result = await runner.emitRequestAdmission(
-		{ type: "request_admission", provider: model.provider, model: model.id, spentUsd, maxUsd },
-		signal,
-	);
-	if (!result?.block) return undefined;
-	const reason = result.reason ?? "request refused";
-	if (runner.hasHandlers("cost_cap_refused")) {
-		void runner.emit({ type: "cost_cap_refused", gate: result.gate, reason, spentUsd, maxUsd }).catch(() => {});
-	}
-	return { spent: spentUsd, cap: maxUsd ?? 0, message: `Request refused by ${result.gate}: ${reason}` };
-}
+/** Forwarders that detached themselves because `provider_frame` lost its last handler. */
+const detachedFrameForwarders = new WeakSet<() => void>();
 
 /**
  * Keeps `provider_frame` forwarding attached exactly while the event has handlers: attaches when
- * handlers exist and `detach` is unset, detaches when they are gone. Returns the current detach.
+ * handlers exist and no live forwarder is attached, detaches when they are gone. Returns the current detach.
  */
 export function syncProviderFrameForwarding(
 	runner: Pick<ExtensionRunner, "hasHandlers" | "emit">,
@@ -1895,15 +1875,26 @@ export function syncProviderFrameForwarding(
 	detach: (() => void) | undefined,
 ): (() => void) | undefined {
 	const wanted = runner.hasHandlers("provider_frame");
-	if (wanted) return detach ?? forwardProviderFrames(runner, requests);
+	if (wanted) return detach && !detachedFrameForwarders.has(detach) ? detach : forwardProviderFrames(runner, requests);
 	detach?.();
 	return undefined;
 }
 
-/** Forwards the monitor's raw response frames as `provider_frame` events; returns the unsubscribe. */
-export function forwardProviderFrames(runner: Pick<ExtensionRunner, "emit">, requests: RequestMonitor): () => void {
-	return requests.observeBodies(body => {
+/**
+ * Forwards the monitor's raw response frames, credential-redacted, as `provider_frame` events;
+ * returns the unsubscribe. Unsubscribes itself at the first frame after the last handler is gone.
+ */
+export function forwardProviderFrames(
+	runner: Pick<ExtensionRunner, "hasHandlers" | "emit">,
+	requests: RequestMonitor,
+): () => void {
+	const unsubscribe = requests.observeBodies(body => {
 		if (body.kind !== "response_frame") return;
+		if (!runner.hasHandlers("provider_frame")) {
+			detachedFrameForwarders.add(unsubscribe);
+			unsubscribe();
+			return;
+		}
 		const trace = requests.live;
 		void runner
 			.emit({
@@ -1912,10 +1903,12 @@ export function forwardProviderFrames(runner: Pick<ExtensionRunner, "emit">, req
 				provider: trace?.provider ?? "",
 				model: trace?.model ?? "",
 				event: body.event,
-				data: body.data,
+				data: redactPayload(body.data),
+				purpose: "main",
 			})
 			.catch(() => {});
 	});
+	return unsubscribe;
 }
 
 /** Build a private capture runner over a detached message snapshot and provider session. */
@@ -2953,6 +2946,18 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			effectiveExtensionRoots: buildSessionExtensionRoots,
 			get costGate() {
 				return currentCostGate();
+			},
+			get requestHooks(): RequestHooks | undefined {
+				const runner = session?.extensionRunner;
+				return runner
+					? {
+							runner,
+							spend: () => ({
+								spentUsd: currentCostGate()?.spent ?? 0,
+								maxUsd: cfgSessionMaxCost.get(settings),
+							}),
+						}
+					: undefined;
 			},
 			isToolActive: name => activeToolNames.has(name),
 			setActiveToolNames,
@@ -4768,6 +4773,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					};
 		const hintCompressorOptions = {
 			getCostGate: currentCostGate,
+			getRequestHooks: () => requestHooks,
 			getSessionProvider: () => (agent?.state.model ?? model)?.provider,
 			usageLedger: sessionManager,
 			getTelemetry: () =>
@@ -5349,6 +5355,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			telemetryConfig: agent?.telemetry,
 			sessionId: sessionManager.getSessionId(),
 			costGate: currentCostGate(),
+			requestHooks,
 			usageLedger: sessionManager,
 		}));
 		// One transform per conversation: the date/cwd reminder remembers what each
@@ -5528,6 +5535,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				thinkingBudgets: streamOptions?.thinkingBudgets ?? cfgThinkingBudgets.get(settings),
 				kimiApiFormat: streamOptions?.kimiApiFormat ?? (kimiApiFormat === "auto" ? undefined : kimiApiFormat),
 			});
+		};
+		const requestHooks: RequestHooks = {
+			runner: extensionRunner,
+			spend: () => ({ spentUsd: currentCostGate()?.spent ?? 0, maxUsd: cfgSessionMaxCost.get(settings) }),
 		};
 		// Prompt-cache warmer for the main agent loop only: refreshes the last
 		// request through the same primary wrapper just before the entry would
@@ -6119,8 +6130,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			imageDescriptions,
 			onPayload,
 			onResponse,
-			sideStreamFn: settingsAwareStreamFn,
-			advisorStreamFn: settingsAwareStreamFn,
+			// Side requests (compaction, handoff, ephemeral side turns) and advisors run
+			// `request_admission` per attempt, tagged with their purpose.
+			sideStreamFn: withRequestHooks(settingsAwareStreamFn, requestHooks, "side"),
+			advisorStreamFn: withRequestHooks(settingsAwareStreamFn, requestHooks, "advisor"),
 			convertToLlm: convertToLlmFinal,
 			rebuildSystemPrompt,
 			systemPromptSources,

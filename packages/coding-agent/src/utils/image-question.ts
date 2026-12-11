@@ -1,4 +1,5 @@
 import { instrumentedCompleteSimple, resolveTelemetry } from "@oh-my-pi/pi-agent-core";
+import { admitHookedRequest, forwardRequestFrames } from "../session/request-hooks";
 import { resolvedApiKeyBearer, seedApiKeyResolver } from "@oh-my-pi/pi-ai/auth-retry";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import { type Api, type AssistantMessage, completeSimple, type Model, type Usage } from "@oh-my-pi/pi-ai";
@@ -168,6 +169,7 @@ export async function askImageQuestion(
 	const reasoning = toReasoningEffort(resolveThinkingLevelForModel(model, configuredThinking));
 
 	session.costGate?.admit();
+	await admitHookedRequest(session.requestHooks, "image_question", model, effectiveSignal);
 	const journal = journalCompletion(session.sessionManager, { purpose: "image-question" });
 	let response: AssistantMessage;
 	try {
@@ -186,11 +188,11 @@ export async function askImageQuestion(
 					},
 				],
 			},
-			{
+			forwardRequestFrames(session.requestHooks, "image_question", model, {
 				apiKey: typeof apiKey === "function" ? seedApiKeyResolver(initialKey, apiKey) : apiKey,
 				signal: effectiveSignal,
 				reasoning,
-			},
+			}),
 			{ telemetry, oneshotKind: "image_question", completeImpl },
 		);
 		session.costGate?.record(response.usage.cost.total);

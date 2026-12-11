@@ -436,3 +436,50 @@ describe("ImageDescriptions", () => {
 		expect(stub.calls).toHaveLength(1);
 	});
 });
+
+describe("vision fallback request hooks", () => {
+	function hooks(block: boolean) {
+		const admissions: Array<{ purpose?: string }> = [];
+		const frames: Array<{ purpose?: string; data: string }> = [];
+		const requestHooks = {
+			runner: {
+				hasHandlers: () => true,
+				emit: async (event: { type: string }) => {
+					if (event.type === "provider_frame") frames.push(event as never);
+				},
+				emitRequestAdmission: async (event: { purpose?: string }) => {
+					admissions.push(event);
+					return block ? { block: true, reason: "no", gate: "g" } : undefined;
+				},
+			} as never,
+			spend: () => ({ spentUsd: 0, maxUsd: undefined }),
+		};
+		return { requestHooks, admissions, frames };
+	}
+
+	it("a refused description is never sent and leaves the image undescribed", async () => {
+		const stub = makeCompleteStub("A balloon.");
+		const { requestHooks, admissions } = hooks(true);
+		const deps = { ...makeDeps([textModel, visionModel], stub.fn), requestHooks };
+		const [block] = await describeAttachedImagesForTextModel([TINY], deps);
+		expect(stub.calls).toHaveLength(0);
+		expect(block!.text).not.toContain("A balloon.");
+		expect(admissions.map(event => event.purpose)).toEqual(["vision_fallback"]);
+	});
+
+	it("an admitted description forwards its frames with the purpose", async () => {
+		const stub = makeCompleteStub("A balloon.");
+		const send = stub.fn;
+		const { requestHooks, frames } = hooks(false);
+		const deps = {
+			...makeDeps([textModel, visionModel], ((...args: CompleteArgs) => {
+				args[2]?.onSseEvent?.({ event: "delta", data: "{}" } as never);
+				return send(...args);
+			}) as typeof completeSimple),
+			requestHooks,
+		};
+		const [block] = await describeAttachedImagesForTextModel([TINY], deps);
+		expect(block!.text).toContain("A balloon.");
+		expect(frames).toMatchObject([{ type: "provider_frame", purpose: "vision_fallback", data: "{}" }]);
+	});
+});

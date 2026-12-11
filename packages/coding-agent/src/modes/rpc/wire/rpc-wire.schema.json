@@ -364,6 +364,17 @@
 				]
 			},
 			{
+				"name": "set_hook_events",
+				"doc": "Forward the listed extension hook events (`subagent_start`, `loop_iteration`, `dialog_opened`, ...) as `hook_event` frames; null turns forwarding off (the default).",
+				"params": "SetHookEventsParams",
+				"result": "SetHookEventsResult",
+				"nullable": false,
+				"unwrap": "types",
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "get_subagents",
 				"doc": "List running subagents.",
 				"params": null,
@@ -4904,6 +4915,25 @@
 				"message"
 			]
 		},
+		"HookEventFrame": {
+			"type": "object",
+			"properties": {
+				"type": {
+					"const": "hook_event"
+				},
+				"event": {
+					"type": "object",
+					"properties": {},
+					"additionalProperties": {},
+					"description": "The extension hook event (`type` plus its fields), as `pi.on` handlers receive it."
+				}
+			},
+			"required": [
+				"type",
+				"event"
+			],
+			"description": "An extension hook event forwarded after `set_hook_events` selected its type."
+		},
 		"NoticeEvent": {
 			"type": "object",
 			"properties": {
@@ -6773,6 +6803,9 @@
 					"$ref": "#/$defs/RpcFrameErrorEvent"
 				},
 				{
+					"$ref": "#/$defs/HookEventFrame"
+				},
+				{
 					"$ref": "#/$defs/RpcAgentEvent"
 				}
 			],
@@ -7256,6 +7289,48 @@
 			},
 			"required": [
 				"events"
+			]
+		},
+		"SetHookEventsParams": {
+			"type": "object",
+			"properties": {
+				"types": {
+					"anyOf": [
+						{
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"types"
+			]
+		},
+		"SetHookEventsResult": {
+			"type": "object",
+			"properties": {
+				"types": {
+					"anyOf": [
+						{
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						},
+						{
+							"type": "null"
+						}
+					]
+				}
+			},
+			"required": [
+				"types"
 			]
 		},
 		"GetSubagentsResult": {

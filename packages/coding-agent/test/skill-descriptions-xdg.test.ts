@@ -576,6 +576,7 @@ describe("skill description compressor cost gate", () => {
 			spent: 1,
 			capped: true,
 			onCapChange: () => () => {},
+			onWarning: () => () => {},
 			admit: () => {},
 			check: () => {
 				checks++;

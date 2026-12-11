@@ -1404,6 +1404,14 @@ class IrcMessageEvent:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class HookEventFrame:
+    """An extension hook event forwarded after `set_hook_events` selected its type."""
+    type: Literal["hook_event"] = "hook_event"
+    event: JsonObject
+    """The extension hook event (`type` plus its fields), as `pi.on` handlers receive it."""
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class NoticeEvent:
     type: Literal["notice"] = "notice"
     level: NotifyType
@@ -1936,7 +1944,7 @@ RpcAgentEvent: TypeAlias = AgentStartEvent | AgentEndEvent | TurnStartEvent | Tu
 """A session event, discriminated by `type`; `set_event_filter` selects which are sent."""
 
 
-RpcNotification: TypeAlias = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent | UnknownNotification
+RpcNotification: TypeAlias = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | HookEventFrame | RpcAgentEvent | UnknownNotification
 """Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`."""
 
 
@@ -3054,6 +3062,14 @@ def parse_irc_message_event(value: object, path: str = "IrcMessageEvent") -> Irc
     )
 
 
+def parse_hook_event_frame(value: object, path: str = "HookEventFrame") -> HookEventFrame:
+    payload = expect_object(value, path)
+    required(payload, "type", cast('Decoder[Literal["hook_event"]]', literal(frozenset({"hook_event"}))), path)
+    return HookEventFrame(
+        event=required(payload, "event", decode_json_object, path),
+    )
+
+
 def parse_notice_event(value: object, path: str = "NoticeEvent") -> NoticeEvent:
     payload = expect_object(value, path)
     required(payload, "type", cast('Decoder[Literal["notice"]]', literal(frozenset({"notice"}))), path)
@@ -3710,6 +3726,7 @@ _RPC_NOTIFICATION_CASES: Final[dict[str, Decoder[RpcNotification]]] = {
         "session_info_update": parse_session_info_update_event,
         "config_update": parse_config_update_event,
         "rpc_frame_error": parse_rpc_frame_error_event,
+        "hook_event": parse_hook_event_frame,
         "agent_start": parse_rpc_agent_event,
         "agent_end": parse_rpc_agent_event,
         "turn_start": parse_rpc_agent_event,
@@ -3926,6 +3943,12 @@ class WireClient:
         params: dict[str, object] = {}
         params["events"] = list(events) if events is not None else None
         return required(expect_object(self._command("set_event_filter", params), "set_event_filter"), "events", nullable(array(decode_str)), "set_event_filter")
+
+    def set_hook_events(self, types: Sequence[str] | None) -> tuple[str, ...] | None:
+        """Forward the listed extension hook events (`subagent_start`, `loop_iteration`, `dialog_opened`, ...) as `hook_event` frames; null turns forwarding off (the default)."""
+        params: dict[str, object] = {}
+        params["types"] = list(types) if types is not None else None
+        return required(expect_object(self._command("set_hook_events", params), "set_hook_events"), "types", nullable(array(decode_str)), "set_hook_events")
 
     def get_subagents(self) -> tuple[SubagentSnapshot, ...]:
         """List running subagents."""
@@ -4375,6 +4398,10 @@ class WireClient:
         """Subscribe to `rpc_frame_error`: An event could not fit within the transport limits and was dropped."""
         return self._listen("rpc_frame_error", listener)
 
+    def on_hook_event(self, listener: Callable[[HookEventFrame], None]) -> Callable[[], None]:
+        """Subscribe to `hook_event`: An extension hook event forwarded after `set_hook_events` selected its type."""
+        return self._listen("hook_event", listener)
+
     def on_agent_start(self, listener: Callable[[AgentStartEvent], None]) -> Callable[[], None]:
         """Subscribe to `agent_start` frames."""
         return self._listen("agent_start", listener)
@@ -4607,6 +4634,7 @@ __all__ = [
     "GoalStatus",
     "GoalUpdatedEvent",
     "HandoffResult",
+    "HookEventFrame",
     "HookMessage",
     "HostToolDefinition",
     "HostUriSchemeDefinition",
@@ -4814,6 +4842,7 @@ __all__ = [
     "parse_goal_result",
     "parse_goal_updated_event",
     "parse_handoff_result",
+    "parse_hook_event_frame",
     "parse_hook_message",
     "parse_host_tool_definition",
     "parse_host_uri_scheme_definition",

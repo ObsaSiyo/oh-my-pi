@@ -13,6 +13,7 @@
  * 94% under 150 lines; smol fixed 99% with one feedback retry, with ~12% of
  * raw candidates being reverts — hence the explicit revert rejection.
  */
+import { hookRequest } from "../session/request-hooks";
 import { completeSimple, retryTransientCompletion } from "@oh-my-pi/pi-ai";
 import { diffLineRuns, editDiffString, parseCodeStatus } from "@oh-my-pi/pi-natives";
 import { isEnoent, logger, prompt } from "@oh-my-pi/pi-utils";
@@ -399,9 +400,10 @@ export async function attemptEditAutoRepair(options: {
 		const response = await retryTransientCompletion(
 			async () => {
 				session.costGate?.admit();
-				const attempt = await completeSimple(
+				const attempt = await hookRequest(
+					session.requestHooks,
+					"edit_repair",
 					model,
-					{ messages: [{ role: "user", content: builtPrompt, timestamp: Date.now() }] },
 					{
 						apiKey: registry.resolver(model, sessionId),
 						sessionId,
@@ -409,6 +411,12 @@ export async function attemptEditAutoRepair(options: {
 						disableReasoning: true,
 						signal,
 					},
+					options =>
+						completeSimple(
+							model,
+							{ messages: [{ role: "user", content: builtPrompt, timestamp: Date.now() }] },
+							options,
+						),
 				);
 				session.costGate?.record(attempt.usage.cost.total);
 				journal?.(attempt);

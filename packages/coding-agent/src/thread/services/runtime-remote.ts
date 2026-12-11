@@ -8,7 +8,13 @@ import type { AssistantMessageEventStream, ServiceTier, StoredAuthCredential } f
 import { logger } from "@oh-my-pi/pi-utils";
 import { type ArtifactManagerApi, writeArtifact } from "../../session/artifacts";
 import type { AgentStorageApi, ModelPerfSample, ModelPerfStats } from "../../session/agent-storage";
-import { admitThroughGate, type CostCapRefusal, type CostGateApi, meterThroughGate } from "../../session/cost-gate";
+import {
+	admitThroughGate,
+	type CostCapRefusal,
+	type CostGateApi,
+	type CostWarningInfo,
+	meterThroughGate,
+} from "../../session/cost-gate";
 import { EventBus } from "../../utils/event-bus";
 import { type RemoteObject, remoteClass, type RpcMethod } from "../rpc";
 import { localUnsubscribe, type WireCallback, type WireUnsubscribe } from "./support";
@@ -33,6 +39,11 @@ export type CostGateProtocol = {
 	 * returns `false` (its worker gate was collected) or the worker exits.
 	 */
 	watchCap: RpcMethod<[listener: (capped: boolean) => boolean | Promise<boolean>], boolean>;
+	/**
+	 * Subscribe `listener` to main's `session.warnCost` crossing. Main drops the subscription once
+	 * the listener returns `false` (its worker gate was collected) or the worker exits.
+	 */
+	watchWarning: RpcMethod<[listener: (info: CostWarningInfo) => boolean | Promise<boolean>], void>;
 };
 
 /** Protocol of kind {@link EVENT_BUS_KIND}. */
@@ -77,6 +88,8 @@ export class RemoteCostGate extends remoteClass<CostGateProtocol>()({ spent: "ge
 	/** Main's {@link CostGateApi.capped}, kept current by the cap watch; `undefined` before it. */
 	#capped: boolean | undefined;
 	readonly #capListeners = new Set<() => void>();
+	readonly #warningListeners = new Set<(info: CostWarningInfo) => void>();
+	#warningWatched = false;
 
 	constructor(remote: RemoteObject<CostGateProtocol>) {
 		super(remote);
@@ -112,6 +125,30 @@ export class RemoteCostGate extends remoteClass<CostGateProtocol>()({ spent: "ge
 		this.#capListeners.add(onChange);
 		return () => {
 			this.#capListeners.delete(onChange);
+		};
+	}
+
+	/** One watch on main, made on first use, fans the crossing out to this worker's listeners. */
+	onWarning(onWarning: (info: CostWarningInfo) => void): () => void {
+		if (!this.#warningWatched) {
+			this.#warningWatched = true;
+			const gate = new WeakRef(this);
+			this.#remote.notify("watchWarning", info => {
+				const target = gate.deref();
+				if (!target) return false;
+				for (const listener of Array.from(target.#warningListeners)) {
+					try {
+						listener(info);
+					} catch (error) {
+						logger.warn("Cost warning listener failed", { error: String(error) });
+					}
+				}
+				return true;
+			});
+		}
+		this.#warningListeners.add(onWarning);
+		return () => {
+			this.#warningListeners.delete(onWarning);
 		};
 	}
 

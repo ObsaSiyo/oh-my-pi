@@ -1,6 +1,7 @@
 /**
  * Tiny-model UI labels for spawned subagents.
  */
+import type { RequestHooks } from "../session/request-hooks";
 import { logger, prompt } from "@oh-my-pi/pi-utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
@@ -12,7 +13,7 @@ import { labelEchoesHandle } from "./task-details";
 
 const TASK_LABEL_SYSTEM_PROMPT = prompt.render(taskLabelSystemPrompt);
 
-/** Compresses a delegated assignment into a one-sentence UI label via the tiny title model — fired by the executor spawn path because the task wire schema no longer carries a `description`; null on empty input or failure. `onUsage` receives every request that ran, for the spawning session's usage journal. */
+/** Compresses a delegated assignment into a one-sentence UI label via the tiny title model — fired by the executor spawn path because the task wire schema no longer carries a `description`; null on empty input or failure. `onUsage` receives every request that ran, for the spawning session's usage journal; `requestHooks` are the spawning session's, so its extensions admit the request as `"title"`. */
 export async function generateTaskLabel(
 	assignment: string,
 	registry: ModelRegistry,
@@ -22,6 +23,7 @@ export async function generateTaskLabel(
 	parentActiveModelPattern?: string,
 	parentActiveProvider?: string,
 	onUsage?: TitleUsageReporter,
+	requestHooks?: RequestHooks,
 ): Promise<string | null> {
 	const text = assignment.trim();
 	if (!text) return null;
@@ -45,6 +47,7 @@ export async function generateTaskLabel(
 			signal,
 			undefined,
 			onUsage,
+			requestHooks,
 		);
 		if (!label || labelEchoesHandle(sessionId, label)) return null;
 		return label;

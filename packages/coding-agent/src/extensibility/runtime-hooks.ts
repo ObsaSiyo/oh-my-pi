@@ -51,6 +51,14 @@ interface Tracked {
 }
 
 export function attachRuntimeHooks(session: AgentSession, runner: HookRunner): () => void {
+	// A subagent shares its parent's job manager (and may share its observers): each session reports
+	// only what it owns, so one job or subagent is never announced twice.
+	const ownId = session.getAgentId() ?? MAIN_AGENT_ID;
+	const isRoot = ownId === MAIN_AGENT_ID;
+	/** Root: the whole tree. A subagent session: only the subagents it spawned, never itself. */
+	const ownsSubagent = (id: string, row: SubagentRow): boolean =>
+		id !== ownId && (isRoot || row.ref?.parentId === ownId);
+
 	// ---- subagents ----
 	const tracked = new Map<string, Tracked>();
 	const emitProgress = (id: string, entry: Tracked): void => {
@@ -104,6 +112,7 @@ export function attachRuntimeHooks(session: AgentSession, runner: HookRunner): (
 		const rows = ownedSubagents(session);
 		const now = Date.now();
 		for (const [id, row] of rows) {
+			if (!ownsSubagent(id, row)) continue;
 			const active = row.observed?.status === "active";
 			const entry = tracked.get(id);
 			if (!entry) {
@@ -145,10 +154,13 @@ export function attachRuntimeHooks(session: AgentSession, runner: HookRunner): (
 		const wantStart = runner.hasHandlers("job_start");
 		const wantEnd = runner.hasHandlers("job_end");
 		for (const job of manager?.getAllJobs() ?? []) {
+			if ((job.ownerId ?? MAIN_AGENT_ID) !== ownId) continue;
 			const previous = known.get(job.id);
 			if (previous === job.status) continue;
 			known.set(job.id, job.status);
 			const ids = { jobId: job.id, jobType: job.type, label: job.label };
+			// A job first seen already finished (started and ended between two notifications) still
+			// gets its `job_start` ahead of the `job_end`.
 			if (previous === undefined && wantStart) fire(runner, { type: "job_start", ...ids });
 			if (job.status !== "running" && wantEnd) {
 				const row = jobRow(job);
@@ -192,8 +204,16 @@ export function attachRuntimeHooks(session: AgentSession, runner: HookRunner): (
 			unsubscribeJobs?.();
 			manager = session.asyncJobManager;
 			known.clear();
-			// Jobs already present when the hooks attach are not re-announced.
-			for (const job of manager?.getAllJobs() ?? []) known.set(job.id, job.status);
+			// Jobs already finished when the hooks attach are not re-announced; running ones get their
+			// `job_start` now so the `job_end` that follows is paired.
+			const wantStart = runner.hasHandlers("job_start");
+			for (const job of manager?.getAllJobs() ?? []) {
+				if ((job.ownerId ?? MAIN_AGENT_ID) !== ownId) continue;
+				known.set(job.id, job.status);
+				if (job.status === "running" && wantStart) {
+					fire(runner, { type: "job_start", jobId: job.id, jobType: job.type, label: job.label });
+				}
+			}
 			unsubscribeJobs = manager?.onJobsChanged(syncJobs);
 		}
 	};

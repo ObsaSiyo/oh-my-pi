@@ -1,5 +1,6 @@
 /** Context maintenance for an active coding-agent session. */
 
+import { hookRequest, type RequestHooks } from "./request-hooks";
 import { scheduler } from "node:timers/promises";
 import {
 	type Agent,
@@ -552,6 +553,8 @@ export interface SessionMaintenanceHost {
 	settings: Settings;
 	modelRegistry: ModelRegistry;
 	extensionRunner: ExtensionRunner | undefined;
+	/** Extension request hooks for summary requests sent outside {@link sideStreamFn}. */
+	requestHooks?: RequestHooks;
 	sideStreamFn: StreamFn;
 	providerSessionState: Map<string, ProviderSessionState>;
 	/** Codex-only request preference from the live session setting. */
@@ -7295,7 +7298,13 @@ export class SessionMaintenance {
 									oneshotRetry: summaryRetry,
 									// The default transport, wrapped so every provider attempt is journaled.
 									completeImpl: async (requestModel, requestContext, requestOptions) => {
-										const message = await completeSimple(requestModel, requestContext, requestOptions);
+										const message = await hookRequest(
+											this.#host.requestHooks,
+											"compaction",
+											requestModel,
+											requestOptions,
+											options => completeSimple(requestModel, requestContext, options),
+										);
 										journal?.(message);
 										return message;
 									},
@@ -7889,6 +7898,10 @@ export class SessionMaintenance {
 			saveArtifact: text => this.#host.sessionManager.saveArtifact(text),
 			signal,
 			onAttempt: message => journal?.(message),
+			completeImpl: (requestModel, requestContext, requestOptions) =>
+				hookRequest(this.#host.requestHooks, "smolscan", requestModel, requestOptions, options =>
+					completeSimple(requestModel, requestContext, options),
+				),
 		});
 	}
 

@@ -78,12 +78,14 @@ describe("AgentSession hook emits", () => {
 		dir?.removeSync();
 	});
 
-	async function create(settings: Record<string, unknown> = {}) {
+	let handlers = true;
+	async function create(settings: Record<string, unknown> = {}, costGate?: CostGate) {
+		handlers = true;
 		dir = TempDir.createSync("pi-hooks-session-");
 		auth = await AuthStorage.create(path.join(dir.path(), "auth.db"));
 		const events: ExtensionEvent[] = [];
 		const runner = {
-			hasHandlers: () => true,
+			hasHandlers: () => handlers,
 			emit: async (event: ExtensionEvent) => {
 				events.push(event);
 				return undefined;
@@ -95,6 +97,7 @@ describe("AgentSession hook emits", () => {
 			settings: Settings.isolated({ "compaction.enabled": false, ...settings }),
 			modelRegistry: new ModelRegistry(auth, path.join(dir.path(), "models.yml")),
 			extensionRunner: runner as unknown as ExtensionRunner,
+			costGate,
 		});
 		return { session, events };
 	}
@@ -107,6 +110,30 @@ describe("AgentSession hook emits", () => {
 		const todoEvents = events.filter(e => e.type === "todos_changed");
 		expect(todoEvents).toHaveLength(1);
 		expect(todoEvents[0]).toMatchObject({ previous: [], phases });
+	});
+
+	it("gives a late todos_changed handler the real previous list", async () => {
+		const { session, events } = await create();
+		handlers = false;
+		const first = [{ name: "Work", tasks: [{ content: "a", status: "pending" as const }] }];
+		const second = [{ name: "Work", tasks: [{ content: "a", status: "completed" as const }] }];
+		session.setTodoPhases(first as never);
+		handlers = true;
+		session.setTodoPhases(second as never);
+		const todoEvents = events.filter(e => e.type === "todos_changed");
+		expect(todoEvents).toHaveLength(1);
+		expect(todoEvents[0]).toMatchObject({ previous: first, phases: second });
+	});
+
+	it("delivers the shared gate's cost_warning to a subagent session ", async () => {
+		const warned: CostWarningInfo[] = [];
+		const gate = new CostGate(Settings.isolated({ "session.warnCost": 1 }), 0, (_m, info) => warned.push(info));
+		const { events } = await create({}, gate);
+		gate.record(1.5);
+		expect(warned).toHaveLength(1);
+		expect(events.filter(e => e.type === "cost_warning")).toEqual([
+			{ type: "cost_warning", spentUsd: 1.5, warnUsd: 1 },
+		]);
 	});
 
 	it("emits cost_warning once per crossing and cost_cap_refused on a refusal", async () => {

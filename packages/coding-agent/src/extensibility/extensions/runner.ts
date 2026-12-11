@@ -642,6 +642,11 @@ export interface ExtensionHostUIContext extends ExtensionUIContext {
 	setOwnedWidget?(owner: string, key: string, content: ExtensionWidgetContent, options?: ExtensionWidgetOptions): void;
 }
 
+interface RunnerObserver {
+	types: ReadonlySet<string> | "all";
+	listener: (event: { type: string }) => void;
+}
+
 export class ExtensionRunner {
 	#uiContext: ExtensionHostUIContext;
 	#ownedUi = new Map<string, ExtensionUIContext>();
@@ -657,6 +662,8 @@ export class ExtensionRunner {
 	});
 	#trackUserWait?: UserWaitTracker;
 	#errorListeners: Set<ExtensionErrorListener> = new Set();
+	/** Non-extension observers of emitted events (see {@link addObserver}); undefined while none. */
+	#observers: Set<RunnerObserver> | undefined;
 	#getModel: () => Model | undefined = () => undefined;
 	#isIdleFn: () => boolean = () => true;
 	#waitForIdleFn: () => Promise<void> = async () => {};
@@ -1692,7 +1699,43 @@ export class ExtensionRunner {
 		}
 	}
 
+	/**
+	 * Observe emitted events without being an extension (e.g. RPC `set_hook_events`). While an
+	 * observer covers a type, {@link hasHandlers} reports it so emitters build the event. Listeners
+	 * run synchronously after dispatch starts; their errors are logged and swallowed. Returns the
+	 * unsubscribe function.
+	 */
+	addObserver(types: readonly string[] | "all", listener: (event: { type: string }) => void): () => void {
+		const observer: RunnerObserver = { types: types === "all" ? "all" : new Set(types), listener };
+		(this.#observers ??= new Set()).add(observer);
+		return () => {
+			if (!this.#observers?.delete(observer)) return;
+			if (this.#observers.size === 0) this.#observers = undefined;
+		};
+	}
+
+	#isObserved(eventType: string): boolean {
+		if (!this.#observers) return false;
+		for (const observer of this.#observers) {
+			if (observer.types === "all" || observer.types.has(eventType)) return true;
+		}
+		return false;
+	}
+
+	#notifyObservers(event: { type: string }): void {
+		if (!this.#observers) return;
+		for (const observer of this.#observers) {
+			if (observer.types !== "all" && !observer.types.has(event.type)) continue;
+			try {
+				observer.listener(event);
+			} catch (error) {
+				logger.warn("Extension runner observer failed", { type: event.type, error: String(error) });
+			}
+		}
+	}
+
 	hasHandlers(eventType: string): boolean {
+		if (this.#observers && this.#isObserved(eventType)) return true;
 		for (const ext of this.extensions) {
 			const handlers = ext.handlers.get(eventType);
 			if (handlers && handlers.length > 0) {
@@ -2457,6 +2500,7 @@ export class ExtensionRunner {
 	}
 
 	async emit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
+		if (this.#observers) this.#notifyObservers(event);
 		const result = await this.#emitTo(this.extensions, event);
 		// Recorded once the broadcast ends: an extension added mid-broadcast is
 		// reached by the live iteration, one added later gets the replay.
@@ -3214,6 +3258,7 @@ export class ExtensionRunner {
 		signal?: AbortSignal,
 	): Promise<(RequestAdmissionResult & { gate: string }) | undefined> {
 		if (!this.hasHandlers("request_admission")) return undefined;
+		if (this.#observers) this.#notifyObservers(event);
 		const ctx = this.createContext();
 		for (const ext of this.extensions) {
 			for (const handler of ext.handlers.get("request_admission") ?? []) {
@@ -3238,6 +3283,7 @@ export class ExtensionRunner {
 	 */
 	async emitAutomationRequest(event: AutomationRequestEvent): Promise<AutomationRequestResult | undefined> {
 		if (!this.hasHandlers("automation_request")) return undefined;
+		if (this.#observers) this.#notifyObservers(event);
 		const ctx = this.createContext();
 		let allowed: AutomationRequestResult | undefined;
 		for (const ext of this.extensions) {

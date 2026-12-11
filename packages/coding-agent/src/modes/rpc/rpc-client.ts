@@ -53,6 +53,7 @@ import type {
 	RpcPromptResultFrame,
 	RpcRemoveQueuedMessageResult,
 	RpcResponse,
+	RpcHookEventFrame,
 	RpcSessionSettledFrame,
 	RpcSessionState,
 	RpcSubagentEventFrame,
@@ -123,6 +124,7 @@ export type RpcSubagentEventListener = (payload: RpcSubagentEventFrame["payload"
 export type RpcAvailableCommandsUpdateListener = (commands: RpcAvailableSlashCommand[]) => void;
 export type RpcPromptResultListener = (result: RpcPromptResultFrame) => void;
 export type RpcSessionSettledListener = () => void;
+export type RpcHookEventListener = (event: RpcHookEventFrame["event"]) => void;
 export type RpcLiveListener = (frame: RpcLiveFrame) => void;
 export type RpcDictationListener = (frame: RpcDictationFrame) => void;
 
@@ -252,6 +254,10 @@ function isRpcPromptResultFrame(value: unknown): value is RpcPromptResultFrame {
 	return value.type === "prompt_result" && typeof value.agentInvoked === "boolean";
 }
 
+function isRpcHookEventFrame(value: unknown): value is RpcHookEventFrame {
+	return isRecord(value) && value.type === "hook_event" && isRecord(value.event);
+}
+
 function isRpcSessionSettledFrame(value: unknown): value is RpcSessionSettledFrame {
 	return isRecord(value) && value.type === "session_settled";
 }
@@ -362,6 +368,7 @@ export class RpcClient {
 	#btwRecordListeners = new Set<(record: RpcBtwHistoryRecord, inject?: string) => void>();
 	#promptResultListeners = new Set<RpcPromptResultListener>();
 	#sessionSettledListeners = new Set<RpcSessionSettledListener>();
+	#hookEventListeners = new Set<RpcHookEventListener>();
 	#liveListeners = new Set<RpcLiveListener>();
 	#dictationListeners = new Set<RpcDictationListener>();
 	/** `promptAndWait` completions keyed by request id; registered before the prompt is sent. */
@@ -712,6 +719,14 @@ export class RpcClient {
 		};
 	}
 
+	/** Subscribe to `hook_event` frames; the server sends them only for types enabled with {@link setHookEvents}. */
+	onHookEvent(listener: RpcHookEventListener): () => void {
+		this.#hookEventListeners.add(listener);
+		return () => {
+			this.#hookEventListeners.delete(listener);
+		};
+	}
+
 	/** Subscribe to live voice frames: `live_phase`, `live_levels`, `live_transcript`, `live_end`. */
 	onLive(listener: RpcLiveListener): () => void {
 		this.#liveListeners.add(listener);
@@ -870,6 +885,15 @@ export class RpcClient {
 	async setEventFilter(events: string[] | null): Promise<string[] | null> {
 		const response = await this.#send({ type: "set_event_filter", events });
 		return this.#getData<{ events: string[] | null }>(response).events;
+	}
+
+	/**
+	 * Forward the listed extension hook event types as `hook_event` frames (see {@link onHookEvent});
+	 * null turns forwarding off. Unknown type names are rejected.
+	 */
+	async setHookEvents(types: string[] | null): Promise<string[] | null> {
+		const response = await this.#send({ type: "set_hook_events", types });
+		return this.#getData<{ types: string[] | null }>(response).types;
 	}
 
 	/**
@@ -1734,6 +1758,13 @@ export class RpcClient {
 		if (isRpcDictationFrame(data)) {
 			for (const listener of this.#dictationListeners) {
 				listener(data);
+			}
+			return;
+		}
+
+		if (isRpcHookEventFrame(data)) {
+			for (const listener of this.#hookEventListeners) {
+				listener(data.event);
 			}
 			return;
 		}

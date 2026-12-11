@@ -79,6 +79,20 @@ function serveCostGate(peer: WorkerPeer, subscriptions: PeerCleanups): RpcServe<
 			);
 			return gate.capped;
 		},
+		watchWarning: (gate, listener) => {
+			const stop = subscriptions.track(
+				peer.threadId,
+				gate.onWarning(info => {
+					// A closed link rejects; the worker's exit releases the watch.
+					Promise.resolve(listener(info)).then(
+						alive => {
+							if (!alive) stop();
+						},
+						() => {},
+					);
+				}),
+			);
+		},
 	};
 }
 

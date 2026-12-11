@@ -183,6 +183,13 @@ export const eventDefs = {
 	},
 	TodoAutoClearEvent: { type: "'todo_auto_clear'" },
 	IrcMessageEvent: { type: "'irc_message'", message: "CustomMessage" },
+	HookEventFrame: doc(
+		{
+			type: "'hook_event'",
+			event: doc(JSON_OBJECT, "The extension hook event (`type` plus its fields), as `pi.on` handlers receive it."),
+		},
+		"An extension hook event forwarded after `set_hook_events` selected its type.",
+	),
 	NoticeEvent: { type: "'notice'", level: "NotifyType", message: "string", "source?": "string" },
 	ThinkingLevelChangedEvent: doc(
 		{

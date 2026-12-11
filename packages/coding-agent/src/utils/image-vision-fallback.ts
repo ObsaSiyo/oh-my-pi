@@ -11,6 +11,7 @@
  *
  * Without this the provider layer drops the image entirely (NON_VISION_IMAGE_PLACEHOLDER).
  */
+import { admitHookedRequest, forwardRequestFrames, type RequestHooks } from "../session/request-hooks";
 import * as path from "node:path";
 import {
 	type AgentMessage,
@@ -87,6 +88,8 @@ export interface DescribeAttachedImagesDeps {
 	completeImpl?: typeof completeSimple;
 	/** The session tree's cost gate: at the cap images are not described, and each description's cost is added. */
 	costGate?: CostGateApi;
+	/** Extension hooks: each description runs `request_admission`/`provider_frame` with purpose `"vision_fallback"`; a refusal leaves the image undescribed. */
+	requestHooks?: RequestHooks;
 	/** The session the images were attached to; each description request is journaled there as `image-describe`. */
 	usageLedger?: Partial<ModelUsageLedger>;
 }
@@ -180,6 +183,7 @@ async function describeImage(
 	// that needed it.
 	const journal = journalCompletion(deps.usageLedger, { purpose: "image-describe", usageOnly: true });
 	try {
+		await admitHookedRequest(deps.requestHooks, "vision_fallback", visionModel, signal);
 		const response = await instrumentedCompleteSimple(
 			visionModel,
 			{
@@ -195,7 +199,10 @@ async function describeImage(
 					},
 				],
 			},
-			{ apiKey: deps.modelRegistry.resolver(visionModel, deps.sessionId), signal },
+			forwardRequestFrames(deps.requestHooks, "vision_fallback", visionModel, {
+				apiKey: deps.modelRegistry.resolver(visionModel, deps.sessionId),
+				signal,
+			}),
 			{ telemetry, oneshotKind: ONESHOT_KIND, completeImpl: deps.completeImpl },
 		);
 		deps.costGate?.record(response.usage.cost.total);

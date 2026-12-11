@@ -1185,6 +1185,13 @@ export interface IrcMessageEvent {
 	message: CustomMessage;
 }
 
+/** An extension hook event forwarded after `set_hook_events` selected its type. */
+export interface HookEventFrame {
+	type: "hook_event";
+	/** The extension hook event (`type` plus its fields), as `pi.on` handlers receive it. */
+	event: Record<string, unknown>;
+}
+
 export interface NoticeEvent {
 	type: "notice";
 	level: NotifyType;
@@ -1726,7 +1733,7 @@ export interface HostUriSchemeDefinition {
 }
 
 /** Unsolicited outbound frame (everything except responses and host tool/URI requests), discriminated by `type`. */
-export type RpcNotification = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | RpcAgentEvent;
+export type RpcNotification = ReadyEvent | PromptResultEvent | SessionSettledEvent | ExtensionError | ExtensionUiRequest | AvailableCommandsUpdateEvent | SubagentLifecycleEvent | SubagentProgressEvent | SubagentEvent | LivePhaseEvent | LiveLevelsEvent | LiveTranscriptEvent | LiveEndEvent | DictationStateEvent | DictationTranscriptEvent | DictationEndEvent | BtwDeltaEvent | BtwRecordEvent | CommandOutputEvent | SessionInfoUpdateEvent | ConfigUpdateEvent | RpcFrameErrorEvent | HookEventFrame | RpcAgentEvent;
 
 /** Any frame the server writes to stdout (after reassembling `rpc_chunk` sequences), discriminated by `type`. */
 export type RpcServerFrame = RpcResponse | RpcHostRequest | RpcNotification;
@@ -1881,6 +1888,14 @@ export interface SetEventFilterParams {
 export interface SetEventFilterResult {
 	events: string[] | null;
 	messageUpdates?: MessageUpdates;
+}
+
+export interface SetHookEventsParams {
+	types: string[] | null;
+}
+
+export interface SetHookEventsResult {
+	types: string[] | null;
 }
 
 export interface GetSubagentsResult {
@@ -2194,6 +2209,7 @@ export interface RpcWireCommands {
 	set_host_uri_schemes: { params: SetHostUriSchemesParams; result: SetHostUriSchemesResult };
 	set_subagent_subscription: { params: SetSubagentSubscriptionParams; result: SetSubagentSubscriptionResult };
 	set_event_filter: { params: SetEventFilterParams; result: SetEventFilterResult };
+	set_hook_events: { params: SetHookEventsParams; result: SetHookEventsResult };
 	get_subagents: { params: undefined; result: GetSubagentsResult };
 	get_subagent_messages: { params: GetSubagentMessagesParams; result: SubagentMessages };
 	cancel_subagent: { params: CancelSubagentParams; result: CancelSubagentResult };

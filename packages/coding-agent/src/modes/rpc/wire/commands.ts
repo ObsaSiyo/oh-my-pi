@@ -190,6 +190,13 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		clientOmit: ["messageUpdates"],
 	},
 	{
+		name: "set_hook_events",
+		doc: "Forward the listed extension hook events (`subagent_start`, `loop_iteration`, `dialog_opened`, ...) as `hook_event` frames; null turns forwarding off (the default).",
+		params: { types: "string[] | null" },
+		result: { types: "string[] | null" },
+		unwrap: "types",
+	},
+	{
 		name: "get_subagents",
 		doc: "List running subagents.",
 		result: { subagents: "SubagentSnapshot[]" },

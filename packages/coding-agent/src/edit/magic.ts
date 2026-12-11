@@ -8,6 +8,7 @@
  * file parsed, and committed atomically through the edit tool's `replace`
  * engine with a snapshot guard so concurrent external writes are refused.
  */
+import { hookRequest } from "../session/request-hooks";
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import {
 	type Api,
@@ -373,13 +374,10 @@ async function resolveApplier(session: ToolSession, signal?: AbortSignal): Promi
 		const response = await retryTransientCompletion(
 			async () => {
 				session.costGate?.admit();
-				const attempt = await completeSimple(
+				const attempt = await hookRequest(
+					session.requestHooks,
+					"magic_edit",
 					model,
-					{
-						systemPrompt: [APPLY_SYSTEM_PROMPT],
-						messages,
-						tools,
-					},
 					{
 						apiKey: registry.resolver(model, sessionId),
 						sessionId,
@@ -388,6 +386,16 @@ async function resolveApplier(session: ToolSession, signal?: AbortSignal): Promi
 						disableReasoning: reasoning === undefined,
 						signal: combined,
 					},
+					options =>
+						completeSimple(
+							model,
+							{
+								systemPrompt: [APPLY_SYSTEM_PROMPT],
+								messages,
+								tools,
+							},
+							options,
+						),
 				);
 				session.costGate?.record(attempt.usage.cost.total);
 				journal?.(attempt);

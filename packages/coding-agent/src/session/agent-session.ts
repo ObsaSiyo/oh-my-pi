@@ -458,7 +458,13 @@ import {
 	SWEEP_MIN_INTERVAL_MS,
 } from "./codex-auto-reset";
 import { computeSessionContextBreakdownWithSavings } from "./context-usage-runtime";
-import { COST_GATE_NOTICE_SOURCE, type CostCapRefusal, CostGate, type CostGateApi } from "./cost-gate";
+import {
+	COST_GATE_NOTICE_SOURCE,
+	type CostCapRefusal,
+	CostGate,
+	type CostGateApi,
+	type CostWarningInfo,
+} from "./cost-gate";
 import { recordCredentialPin, seedCredentialPins } from "./credential-pin";
 import { isDateCwdReminderControl } from "./date-cwd-reminder";
 import { EvalRunner, type EvalRunnerHost, type PythonExecuteOptions } from "./eval-runner";
@@ -682,7 +688,9 @@ import {
 	cfgProvidersAnthropicSlowMode,
 	resetWindowModes,
 	resetWindowSettings,
+	cfgSessionMaxCost,
 } from "./settings";
+import { createRequestHooks, type RequestHooks, withRequestPurpose } from "./request-hooks";
 import { type AnthropicSlowModeLane, anthropicSlowModeLanes, formatUsageLimitLabel } from "./anthropic-slow-mode";
 import type { UsageLimitState } from "./usage-limit";
 import { limitMatchesActiveAccount, sessionActiveAccount } from "../slash-commands/helpers/active-oauth-account";
@@ -2643,6 +2651,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#restoreSamplingOverrides();
 		this.#ownsCostGate = config.costGate === undefined;
 		this.#costGate = config.costGate ?? this.#createCostGate();
+		// A subagent shares the root's gate, which warns once in the root; this session's own
+		// `cost_warning` handlers hear the same crossing.
+		if (!this.#ownsCostGate) {
+			this.addDisposer(this.#costGate.onWarning(info => this.#emitCostWarning(info)));
+		}
 		this.#mcpNamespaces = config.mcpNamespaces;
 		this.restrictToolNames = config.restrictToolNames === true;
 		this.allowRestrictedExtensionTools = this.restrictToolNames && config.allowRestrictedExtensionTools === true;
@@ -2741,6 +2754,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 						signal,
 						onUsage: journalJudgmentUsage(this.sessionManager),
 						telemetry: this.agent.telemetry,
+						requestHooks: this.requestHooks,
 					},
 					timeoutMs,
 				),
@@ -2844,6 +2858,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					signal,
 					onUsage: journalJudgmentUsage(this.sessionManager),
 					telemetry: this.agent.telemetry,
+					requestHooks: this.requestHooks,
 				}),
 		});
 		this.#modelMentions = new ModelMentionRegistry({
@@ -2854,7 +2869,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		});
 		this.#ownedAsyncJobManager = config.ownedAsyncJobManager;
 		this.#asyncJobManager = config.asyncJobManager ?? config.ownedAsyncJobManager;
+		const session = this;
 		const modelControlsHost: ModelControlsHost = {
+			get requestHooks() {
+				return session.requestHooks;
+			},
 			agent: this.agent,
 			settings: this.settings,
 			modelRegistry: this.#modelRegistry,
@@ -3311,6 +3330,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					telemetry: this.agent.telemetry,
 					cache: sharedJudgmentCache(),
 					costGate: this.#costGate,
+					requestHooks: this.requestHooks,
 				});
 				return {
 					label: chainJudge.label,
@@ -3490,7 +3510,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			};
 		});
 
+		const host = this;
 		const advisorsHost: SessionAdvisorsHost = {
+			get requestHooks() {
+				return host.requestHooks;
+			},
 			agent: this.agent,
 			sessionManager: this.sessionManager,
 			settings: this.settings,
@@ -3565,6 +3589,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			modelRegistry: this.#modelRegistry,
 			extensionRunner: this.#extensionRunner,
 			sideStreamFn: this.#sideStreamFn,
+			get requestHooks() {
+				return host.requestHooks;
+			},
 			providerSessionState: this.#providerSessionState,
 			preferWebsockets: model => resolveWebsocketPreference(this.settings, model),
 			model: () => this.model,
@@ -4565,6 +4592,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#costGate;
 	}
 
+	/** Extension request hooks (`request_admission`, `provider_frame`) for this session's side requests; `undefined` without handlers. */
+	get requestHooks(): RequestHooks | undefined {
+		return createRequestHooks(
+			this.#extensionRunner,
+			() => this.#costGate,
+			() => cfgSessionMaxCost.get(this.settings),
+		);
+	}
+
 	/** The latest model request the cost gate refused; print and RPC modes report it as the run's stop reason. */
 	get costCapRefusal(): CostCapRefusal | undefined {
 		return this.#costCapRefusal;
@@ -4600,17 +4636,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#createCostGate(): CostGate {
 		return new CostGate(this.settings, this.sessionManager.getUsageStatistics().cost, (message, info) => {
 			this.emitNotice("warning", message, COST_GATE_NOTICE_SOURCE);
-			const runner = this.#extensionRunner;
-			if (!runner?.hasHandlers("cost_warning")) return;
-			void runner
-				.emit({
-					type: "cost_warning",
-					spentUsd: info.spentUsd,
-					warnUsd: info.warnUsd,
-					...(info.maxUsd !== undefined ? { maxUsd: info.maxUsd } : {}),
-				})
-				.catch(() => {});
+			this.#emitCostWarning(info);
 		});
+	}
+
+	#emitCostWarning(info: CostWarningInfo): void {
+		const runner = this.#extensionRunner;
+		if (!runner?.hasHandlers("cost_warning")) return;
+		void runner
+			.emit({
+				type: "cost_warning",
+				spentUsd: info.spentUsd,
+				warnUsd: info.warnUsd,
+				...(info.maxUsd !== undefined ? { maxUsd: info.maxUsd } : {}),
+			})
+			.catch(() => {});
 	}
 
 	/**
@@ -13510,12 +13550,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			this.#hookTodoPhases = this.#todo.phases;
 			return;
 		}
-		const runner = this.#extensionRunner;
-		if (!runner?.hasHandlers("todos_changed")) return;
 		const phases = this.#todo.phases;
 		const previous = this.#hookTodoPhases;
-		if (Bun.deepEquals(previous, phases)) return;
+		if (previous === phases || Bun.deepEquals(previous, phases)) return;
+		// Tracked without handlers too, so one registered later gets the right `previous`.
 		this.#hookTodoPhases = phases;
+		const runner = this.#extensionRunner;
+		if (!runner?.hasHandlers("todos_changed")) return;
 		void runner.emit({ type: "todos_changed", phases, previous }).catch(() => {});
 	}
 
@@ -13770,6 +13811,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// turn moves the leaf while this request streams.
 		const usageOwner = { sessionId, parentId: this.sessionManager.getLeafId() };
 		this.runEphemeralTurn({
+			purpose: "title",
 			promptText: prompt.render(titleForkPrompt, {
 				card: icons !== "boring",
 				nerdFonts: icons === "nf+emoji",
@@ -13983,6 +14025,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					costGate.record(message.usage.cost.total);
 					this.#reportTitleUsage(usageOwner, "title", message, prompt);
 				},
+				createRequestHooks(
+					this.#extensionRunner,
+					() => costGate,
+					() => cfgSessionMaxCost.get(this.settings),
+				),
 			),
 		);
 		if (await this.#sessionGenerationChanged(sessionGeneration)) return null;
@@ -16090,7 +16137,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		};
 		assertEphemeralTurnReady();
 		try {
-			const source = await this.#sideStreamFn(model, context, options);
+			const source = await this.#sideStreamFn(
+				model,
+				context,
+				args.purpose ? withRequestPurpose(options, args.purpose) : options,
+			);
 			const stream = obfuscateProviderStream(this.#obfuscator, source);
 			for await (const event of stream) {
 				if (event.type === "text_delta") {

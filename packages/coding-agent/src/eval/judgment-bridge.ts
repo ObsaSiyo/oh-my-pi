@@ -266,6 +266,7 @@ export function sessionJudge(
 		telemetry: session.getTelemetry?.(),
 		cache: sharedJudgmentCache(),
 		costGate: session.costGate,
+		requestHooks: session.requestHooks,
 		onUsage:
 			onUsage && journal
 				? usage => {

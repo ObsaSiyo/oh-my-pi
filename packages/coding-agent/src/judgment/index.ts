@@ -11,6 +11,7 @@
  * (the session ledger) and one `judgment` telemetry span, so a judgment backed
  * by a chat model is never billed again from its aggregated result.
  */
+import { admitHookedRequest, forwardRequestFrames, type RequestHooks } from "../session/request-hooks";
 import {
 	type AgentTelemetry,
 	type AgentTelemetryConfig,
@@ -117,6 +118,8 @@ export interface JudgeDeps {
 	cache?: JudgmentCache;
 	/** The session tree's cost gate: refuses each candidate attempt at the cap and adds billed attempts' cost. */
 	costGate?: CostGateApi;
+	/** Extension hooks: each candidate attempt runs `request_admission` with purpose `"judgment"`. */
+	requestHooks?: RequestHooks;
 	/**
 	 * Model selector tried first, as an explicit candidate, before the `judge` role chain
 	 * (which follows without duplicates). Resolved against the judge role's candidate pool
@@ -503,6 +506,8 @@ export interface NativeJudgmentDeps {
 	signal?: AbortSignal;
 	onUsage?: (usage: JudgmentUsage) => void;
 	telemetry?: AgentTelemetryConfig;
+	/** Extension hooks: each candidate attempt runs `request_admission` with purpose `"judgment"`. */
+	requestHooks?: RequestHooks;
 }
 
 /**
@@ -527,6 +532,7 @@ export async function judgeNatively<Q extends Questions>(
 		onUsage: deps.onUsage,
 		telemetry: deps.telemetry,
 		cache: sharedJudgmentCache(),
+		requestHooks: deps.requestHooks,
 	});
 	const timeout = AbortSignal.timeout(timeoutMs);
 	const options = { signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout };
@@ -657,6 +663,7 @@ export class ChainJudge implements Judge {
 			}
 			// Outside the candidate's failure handling: a refusal ends the judgment.
 			this.#deps.costGate?.admit();
+			await admitHookedRequest(this.#deps.requestHooks, "judgment", candidate.model, signal);
 			const kind = kindOf(candidate);
 			let timeout: AbortSignal | undefined;
 			try {
@@ -841,25 +848,28 @@ export class ChainJudge implements Judge {
 		}
 		// Resolve metadata after getApiKey so the session-sticky credential is recorded first.
 		const metadata = this.#deps.metadataResolver?.(model.provider);
-		const backend = chatTextBackend(model, {
-			apiKey,
-			sessionId: this.#deps.sessionId,
-			metadata,
-			// Sole attribution point for prompted judgments: TextJudge's result.usage
-			// aggregates these same attempts and must never be billed again.
-			onAttempt: attempt =>
-				this.#report({
-					role: "judge",
-					api: attempt.api,
-					provider: attempt.provider,
-					model: attempt.model,
-					usage: attempt.usage,
-					stopReason: attempt.stopReason,
-					errorMessage: attempt.errorMessage,
-					duration: attempt.duration,
-					startedAt: attempt.timestamp,
-				}),
-		});
+		const backend = chatTextBackend(
+			model,
+			forwardRequestFrames(this.#deps.requestHooks, "judgment", model, {
+				apiKey,
+				sessionId: this.#deps.sessionId,
+				metadata,
+				// Sole attribution point for prompted judgments: TextJudge's result.usage
+				// aggregates these same attempts and must never be billed again.
+				onAttempt: attempt =>
+					this.#report({
+						role: "judge",
+						api: attempt.api,
+						provider: attempt.provider,
+						model: attempt.model,
+						usage: attempt.usage,
+						stopReason: attempt.stopReason,
+						errorMessage: attempt.errorMessage,
+						duration: attempt.duration,
+						startedAt: attempt.timestamp,
+					}),
+			}),
+		);
 		return new TextJudge(backend);
 	}
 }

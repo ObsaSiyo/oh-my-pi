@@ -673,6 +673,7 @@ export class MnemopiSessionState implements MnemopiSessionStateApi {
 					metadataResolver: provider => this.session.agent.metadataForProvider(provider),
 					purpose: "memory-relevance",
 					onUsage: journalJudgmentUsage(this.session.sessionManager),
+					requestHooks: this.session.requestHooks,
 					telemetry: this.session.agent.telemetry,
 					cache: sharedJudgmentCache(),
 				});

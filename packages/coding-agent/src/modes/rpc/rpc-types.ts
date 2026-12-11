@@ -18,6 +18,7 @@ import type {
 } from "@oh-my-pi/pi-ai";
 import type { BashResult } from "../../exec/bash-executor";
 import type { ContextUsage } from "../../extensibility/extensions/types";
+import type { HookEvent } from "../../extensibility/hook-events";
 import type { AgentSessionEvent, SessionStats } from "../../session/agent-session";
 import type { WireSessionEvent } from "../../session/loop-end-wire";
 import type { SessionLeaseReport } from "../../session/session-storage";
@@ -101,6 +102,7 @@ export type RpcCommand =
 	| { id?: string; type: "set_host_uri_schemes"; schemes: RpcHostUriSchemeDefinition[] }
 	| { id?: string; type: "set_subagent_subscription"; level: RpcSubagentSubscriptionLevel }
 	| { id?: string; type: "set_event_filter"; events: string[] | null; messageUpdates?: RpcMessageUpdates }
+	| { id?: string; type: "set_hook_events"; types: string[] | null }
 	| { id?: string; type: "get_subagents" }
 	| { id?: string; type: "get_subagent_messages"; subagentId?: string; sessionFile?: string; fromByte?: number }
 	| { id?: string; type: "cancel_subagent"; subagentId: string }
@@ -332,6 +334,12 @@ export interface RpcSessionSettledFrame {
 	type: "session_settled";
 }
 
+/** An extension hook event forwarded after `set_hook_events` selected its type. */
+export interface RpcHookEventFrame {
+	type: "hook_event";
+	event: HookEvent;
+}
+
 // ============================================================================
 // Live Voice Frames (stdout, unsolicited; not session events, so `set_event_filter` never drops them)
 // ============================================================================
@@ -532,6 +540,7 @@ export type RpcResponse =
 	| { id?: string; type: "response"; command: "set_slow_mode"; success: true; data: { enabled: boolean } }
 	| { id?: string; type: "response"; command: "goal"; success: true; data: RpcGoalResult }
 	| { id?: string; type: "response"; command: "set_ask_dialog"; success: true; data: { enabled: boolean } }
+	| { id?: string; type: "response"; command: "set_hook_events"; success: true; data: { types: string[] | null } }
 	| {
 			id?: string;
 			type: "response";

@@ -43,6 +43,7 @@ const costGate: CostGateApi = {
 	capped: true,
 	spent: 0,
 	onCapChange: () => () => {},
+	onWarning: () => () => {},
 	check() {
 		const refusal = costCapRefusal;
 		costCapRefusal = undefined;

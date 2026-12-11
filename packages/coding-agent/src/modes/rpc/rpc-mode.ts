@@ -11,6 +11,7 @@
  * - Prompt completion: one `prompt_result` per accepted prompt, correlated by the command `id`
  * - Extension UI: Extension UI requests are emitted, client responds with extension_ui_response
  */
+import { type DialogKind, type DialogState, HOOK_EVENT_TYPES, isHookEventType } from "../../extensibility/hook-events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type AgentMessage, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
@@ -1613,6 +1614,11 @@ export function requestRpcEditor(
 	return promise;
 }
 
+/** Hook dialog state of a value dialog: no answer means the host cancelled it. */
+function answeredState(value: unknown): DialogState {
+	return value === undefined || value === null ? "cancelled" : "answered";
+}
+
 /** Sends an RPC extension dialog and cancels the remote presentation when its signal aborts. */
 export function requestRpcDialog<T>(
 	pendingRequests: Map<string, PendingExtensionRequest>,
@@ -1836,6 +1842,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		settledWithoutRun: () => void settleWatcher.check(),
 	});
 	const sessionEvents = new RpcSessionEventForwarder(output);
+	/** Unsubscribes the `set_hook_events` observer; undefined while forwarding is off. */
+	let stopHookEvents: (() => void) | undefined;
 
 	const pendingExtensionRequests = new RpcPendingExtensionRequests();
 	const hostToolBridge = new RpcHostToolBridge(output);
@@ -1893,26 +1901,71 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		readonly supportsEditor = true;
 		/** Set by `set_ask_dialog`; extension ask dialogs use select/editor until the host opts in. */
 		askDialogEnabled = false;
+		#dialogSeq = 0;
 
 		constructor(
 			private pendingRequests: Map<string, PendingExtensionRequest>,
 			private output: (obj: RpcResponse | RpcExtensionUIRequest | object) => void,
 		) {}
 
+		/**
+		 * Run one host-served dialog as `dialog_opened`/`dialog_closed` hook events (same kinds and
+		 * states as the TUI's `trackDialog`); no work when nothing listens.
+		 */
+		async #tracked<T>(
+			kind: DialogKind,
+			title: string,
+			message: string,
+			show: () => Promise<T>,
+			outcome: (value: T) => DialogState,
+		): Promise<T> {
+			const runner = session.extensionRunner;
+			if (!runner?.hasHandlers("dialog_opened") && !runner?.hasHandlers("dialog_closed")) return show();
+			const dialogId = `dialog-${++this.#dialogSeq}`;
+			if (runner.hasHandlers("dialog_opened")) {
+				void runner.emit({ type: "dialog_opened", dialogId, kind, title, message });
+			}
+			const settle = (state: DialogState) => {
+				if (runner.hasHandlers("dialog_closed"))
+					void runner.emit({ type: "dialog_closed", dialogId, kind, title, state });
+			};
+			try {
+				const value = await show();
+				settle(outcome(value));
+				return value;
+			} catch (error) {
+				settle("cancelled");
+				throw error;
+			}
+		}
+
 		get askDialog(): ExtensionUIContext["askDialog"] {
 			if (!this.askDialogEnabled) return undefined;
 			return (questions, dialogOptions) =>
-				requestRpcAskDialog(this.pendingRequests, this.output, questions, dialogOptions);
+				this.#tracked(
+					"ask",
+					questions[0]?.question ?? "Questions",
+					JSON.stringify(questions),
+					() => requestRpcAskDialog(this.pendingRequests, this.output, questions, dialogOptions),
+					answeredState,
+				);
 		}
 
 		get formDialog(): ExtensionUIContext["formDialog"] {
 			return (html, dialogOptions) =>
-				requestRpcFormDialog(
-					this.pendingRequests,
-					this.output,
-					frameEncoder.maxIntactFrameBytes,
+				this.#tracked(
+					"form",
+					"Form",
 					html,
-					dialogOptions,
+					() =>
+						requestRpcFormDialog(
+							this.pendingRequests,
+							this.output,
+							frameEncoder.maxIntactFrameBytes,
+							html,
+							dialogOptions,
+						),
+					answeredState,
 				);
 		}
 
@@ -1921,24 +1974,48 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			options: ExtensionUISelectItem[],
 			dialogOptions?: ExtensionUIDialogOptions,
 		): Promise<string | undefined> {
-			return requestRpcSelect(this.pendingRequests, this.output, title, options, dialogOptions);
+			return this.#tracked(
+				"select",
+				title,
+				options.map(getExtensionUISelectOptionLabel).join("\n"),
+				() => requestRpcSelect(this.pendingRequests, this.output, title, options, dialogOptions),
+				answeredState,
+			);
 		}
 
 		confirm(title: string, message: string, dialogOptions?: ExtensionUIDialogOptions): Promise<boolean> {
-			return requestRpcDialog(
-				this.pendingRequests,
-				this.output,
-				dialogOptions,
-				false,
-				{ method: "confirm", title, message, timeout: dialogOptions?.timeout },
-				response => {
-					if ("cancelled" in response && response.cancelled) {
-						if (response.timedOut) dialogOptions?.onTimeout?.();
-						return false;
-					}
-					if ("confirmed" in response) return response.confirmed;
-					return false;
-				},
+			let timedOut = false;
+			return this.#tracked(
+				"confirm",
+				title,
+				message,
+				() =>
+					requestRpcDialog(
+						this.pendingRequests,
+						this.output,
+						dialogOptions && {
+							...dialogOptions,
+							onTimeout: () => {
+								timedOut = true;
+								dialogOptions.onTimeout?.();
+							},
+						},
+						false,
+						{ method: "confirm", title, message, timeout: dialogOptions?.timeout },
+						response => {
+							if ("cancelled" in response && response.cancelled) {
+								if (response.timedOut) {
+									timedOut = true;
+									dialogOptions?.onTimeout?.();
+								}
+								return false;
+							}
+							if ("confirmed" in response) return response.confirmed;
+							return false;
+						},
+					),
+				confirmed =>
+					confirmed ? "approved" : timedOut ? "timeout" : dialogOptions?.signal?.aborted ? "cancelled" : "denied",
 			);
 		}
 
@@ -1947,7 +2024,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			placeholder?: string,
 			dialogOptions?: ExtensionUIDialogOptions,
 		): Promise<string | undefined> {
-			return requestRpcInput(this.pendingRequests, this.output, title, placeholder, dialogOptions);
+			return this.#tracked(
+				"input",
+				title,
+				placeholder ?? "",
+				() => requestRpcInput(this.pendingRequests, this.output, title, placeholder, dialogOptions),
+				answeredState,
+			);
 		}
 
 		onTerminalInput(): () => void {
@@ -2059,7 +2142,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			dialogOptions?: ExtensionUIDialogOptions,
 			editorOptions?: { promptStyle?: boolean },
 		): Promise<string | undefined> {
-			return requestRpcEditor(this.pendingRequests, this.output, title, prefill, dialogOptions, editorOptions);
+			return this.#tracked(
+				"editor",
+				title,
+				prefill ?? "",
+				() => requestRpcEditor(this.pendingRequests, this.output, title, prefill, dialogOptions, editorOptions),
+				answeredState,
+			);
 		}
 
 		addAutocompleteProvider(): void {
@@ -2173,6 +2262,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		},
 		onShutdown: () => {
 			shutdownState.requested = true;
+			stopHookEvents?.();
+			stopHookEvents = undefined;
 			dictationBridge.dispose();
 		},
 		trackAgentInvokingMessage: task => {
@@ -2186,7 +2277,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	session.scheduledPrompts.start();
 
 	/** RPC-owned `loop_start` state; replayed after each idle `agent_end` until its budget is spent. */
-	let rpcLoop: { prompt: string; limit: LoopLimitRuntime; sessionId: string; replaying?: boolean } | undefined;
+	let rpcLoop:
+		| { prompt: string; limit: LoopLimitRuntime; sessionId: string; replaying?: boolean; iterations?: number }
+		| undefined;
 	// Output all agent events as JSON; prompt results follow the frame that settled them.
 	session.subscribe(event => {
 		sessionEvents.forward(event);
@@ -2438,6 +2531,16 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		) {
 			rpcLoop = undefined;
 			return;
+		}
+		loop.iterations = (loop.iterations ?? 0) + 1;
+		const loopRunner = session.extensionRunner;
+		if (loopRunner?.hasHandlers("loop_iteration")) {
+			void loopRunner.emit({
+				type: "loop_iteration",
+				prompt: loop.prompt,
+				iteration: loop.iterations,
+				...(loop.limit.kind === "iterations" ? { remaining: loop.limit.remaining } : {}),
+			});
 		}
 		const command: OrderedUserInput = { type: "prompt", message: loop.prompt };
 		inputGate.accept(command);
@@ -3023,6 +3126,29 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				}
 				subagentRegistry.setSubscriptionLevel(command.level);
 				return success(id, "set_subagent_subscription", { level: subagentRegistry.getSubscriptionLevel() });
+			}
+
+			case "set_hook_events": {
+				const types = command.types;
+				if (types !== null && (!Array.isArray(types) || !types.every(type => typeof type === "string"))) {
+					return error(id, "set_hook_events", "types must be null or an array of hook event type strings");
+				}
+				const unknown = types?.filter(type => !isHookEventType(type));
+				if (unknown?.length) {
+					return error(
+						id,
+						"set_hook_events",
+						`Unknown hook event type(s): ${unknown.join(", ")}; expected one of ${HOOK_EVENT_TYPES.join(", ")}`,
+					);
+				}
+				stopHookEvents?.();
+				stopHookEvents = undefined;
+				const runner = session.extensionRunner;
+				if (types !== null && types.length > 0) {
+					if (!runner) return error(id, "set_hook_events", "Extension runner is unavailable");
+					stopHookEvents = runner.addObserver(types, event => output({ type: "hook_event", event }));
+				}
+				return success(id, "set_hook_events", { types: stopHookEvents ? [...new Set(types)] : null });
 			}
 
 			case "set_event_filter": {
