@@ -23,6 +23,17 @@ export interface ObservationContext {
 	 * (`approvalId`, kind, effect, final state) in `status` and the journal.
 	 */
 	approve(kind: string, title: string, message: string): Promise<ApprovalOutcome>;
+	/**
+	 * Stop the current run the way the host's own interrupt does: goal continuation and loop
+	 * replay stop first, so the aborted turn does not immediately start another.
+	 */
+	interrupt(): Promise<InterruptOutcome>;
+}
+
+export interface InterruptOutcome {
+	wasStreaming: boolean;
+	/** What else stopped besides the run (e.g. `goal_continuation`, `loop`). */
+	stopped: string[];
 }
 
 export interface ObservationModule {

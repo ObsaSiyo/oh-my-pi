@@ -10,10 +10,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { RequestTrace } from "../session/request-trace";
+import { RequestMonitor, type RequestTrace } from "../session/request-trace";
 import type { AutomationResult } from "./local-endpoint";
 import { automationJournalDir, bounded } from "./observation";
 import type { ObservationContext, ObservationModule } from "./observe-context";
+import { ownedSubagents } from "./observe-subagents";
 import { redactPayload } from "./redact";
 
 const DEFAULT_CAPTURE_BYTES = 8 * 1024 * 1024;
@@ -158,17 +159,37 @@ export function createTraceLogsObservation(ctx: ObservationContext, options: Tra
 				handler: args => {
 					const limit = args.limit === undefined ? 2 : Number(args.limit);
 					if (!Number.isInteger(limit) || limit < 1) return invalid("limit must be a positive integer");
+					// Each session keeps its own monitor (live + last request); subagents are read from their live handles.
+					const recent = (requests: RequestMonitor): Record<string, unknown>[] =>
+						[requests.live, requests.last]
+							.filter((trace, index, all): trace is RequestTrace => !!trace && all.indexOf(trace) === index)
+							.slice(0, limit)
+							.map(trace => summarize(trace, true));
 					const requests = ctx.session().requests;
-					const traces = [requests.live, requests.last].filter(
-						(trace, index, all): trace is RequestTrace => !!trace && all.indexOf(trace) === index,
-					);
+					const subagents: { subagentId: string; live?: number; traces: Record<string, unknown>[] }[] = [];
+					let withoutLiveSession = 0;
+					for (const [subagentId, row] of ownedSubagents(ctx.session())) {
+						// In-process subagents hold their own monitor; a worker in another thread exposes none here.
+						const handle = row.ref?.session;
+						const monitor =
+							handle && "requests" in handle && handle.requests instanceof RequestMonitor
+								? handle.requests
+								: undefined;
+						if (!monitor) {
+							withoutLiveSession++;
+							continue;
+						}
+						subagents.push({ subagentId, live: monitor.live?.id, traces: recent(monitor) });
+					}
 					return {
 						ok: true,
 						value: {
-							traces: traces.slice(0, limit).map(trace => summarize(trace, true)),
+							traces: recent(requests),
 							live: requests.live?.id,
 							retained: "live_and_last",
-							subagentsIncluded: false,
+							subagents,
+							// Finished subagents release their session; their requests are only in their transcripts.
+							subagentsWithoutLiveSession: withoutLiveSession,
 						},
 					};
 				},

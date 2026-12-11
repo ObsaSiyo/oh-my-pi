@@ -4,7 +4,7 @@ import type { ObservationContext } from "../src/automation/observe-context";
 import { ObservationJournal } from "../src/automation/observation";
 import type { AgentSession } from "../src/session/agent-session";
 
-function setup(session: Partial<AgentSession> = {}) {
+function setup(session: Partial<AgentSession> = {}, interrupt?: ObservationContext["interrupt"]) {
 	const journal = new ObservationJournal("s1", { dir: null });
 	const approvals = new ApprovalRegistry(journal, () => 1_000);
 	const ctx: ObservationContext = {
@@ -12,6 +12,7 @@ function setup(session: Partial<AgentSession> = {}) {
 		session: () => session as AgentSession,
 		sessionId: () => "s1",
 		approve: async () => "ok",
+		interrupt: interrupt ?? (async () => ({ wasStreaming: false, stopped: [] })),
 	};
 	return { journal, approvals, module: createControlObservation(ctx, approvals) };
 }
@@ -51,14 +52,29 @@ describe("control observation", () => {
 		expect(list[0].title).toBe("t5");
 	});
 
-	it("aborts the live run and journals the cancel", async () => {
-		let aborted = 0;
-		const session = { isStreaming: true, abort: async () => void aborted++ } as unknown as AgentSession;
-		const { journal, module } = setup(session);
-		expect(await module.ops.abort.handler({})).toEqual({ ok: true, value: { aborted: true, wasStreaming: true } });
-		expect(aborted).toBe(1);
-		expect((await drain(journal)).some(e => e.type === "cancel")).toBe(true);
+	it("stops the run through the host interrupt, which also halts goal and loop replay", async () => {
+		let interrupts = 0;
+		const { journal, module } = setup({}, async () => {
+			interrupts++;
+			return { wasStreaming: true, stopped: ["goal_continuation", "loop"] };
+		});
+		expect(await module.ops.abort.handler({})).toEqual({
+			ok: true,
+			value: { aborted: true, wasStreaming: true, stopped: ["goal_continuation", "loop"] },
+		});
+		expect(interrupts).toBe(1);
+		const cancel = (await drain(journal)).find(e => e.type === "cancel");
+		expect(cancel?.data).toMatchObject({ target: "run", stopped: ["goal_continuation", "loop"] });
 		expect(module.ops.abort.session).toBe(true);
+	});
+
+	it("records an answered dialog distinctly from an approval", () => {
+		const { approvals } = setup();
+		const id = approvals.open("dialog:select", "Pick a model", "a\nb", 0);
+		approvals.resolve(id, "answered");
+		expect(approvals.list()).toEqual([
+			expect.objectContaining({ approvalId: id, kind: "dialog:select", state: "answered" }),
+		]);
 	});
 
 	it("reports unknown subagents as not_found", async () => {

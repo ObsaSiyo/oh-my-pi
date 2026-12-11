@@ -36,6 +36,7 @@ function setup(ringSize?: number) {
 		session: () => session,
 		sessionId: () => "s1",
 		approve: async () => "denied",
+		interrupt: async () => ({ wasStreaming: false, stopped: [] }),
 	};
 	const runs = createRunsObservation(ctx);
 	const detach = runs.attach();

@@ -42,6 +42,7 @@ function setup(jobs: AsyncJob[], phases: TodoPhase[] = [], ownRunning = 0) {
 		session: () => session,
 		sessionId: () => "s1",
 		approve: async () => "ok",
+		interrupt: async () => ({ wasStreaming: false, stopped: [] }),
 	};
 	const changed = () => {
 		for (const listener of listeners) listener();

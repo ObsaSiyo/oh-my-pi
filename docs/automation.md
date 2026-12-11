@@ -65,8 +65,8 @@ Everything here reads the same live sources the terminal shows: the Subagents pa
 | `subagent-log --id <id> [--from-byte N]` | One page (up to 256 KiB) of a subagent's transcript, running or finished, with `nextByte` for the next page |
 | `jobs` | Background jobs (newest first) with their status, label, pid and output tail, plus `waitingOn`, the number still running |
 | `todos` | The session's todo phases and tasks |
-| `approvals` | Confirmations raised through the endpoint: pending ones and the last 20 answered, each with an id, kind, effect and final state |
-| `trace [--limit N]` | Provider request summaries for the live and most recent request: provider, model, retries, status, provider request id, timings and frame counts. Subagent traces are not included |
+| `approvals` | Every confirmation the endpoint raises plus every extension or tool dialog open in the session (kinds `dialog:confirm`, `dialog:select`, `dialog:input`, `dialog:editor`): pending ones and the last 20 closed, each with an id, kind, effect and final state (`approved`, `answered`, `denied`, `timeout`, `cancelled` or `stale`). They are answered only at the terminal |
+| `trace [--limit N]` | Provider request summaries for the live and most recent request: provider, model, retries, status, provider request id, timings and frame counts. Each live subagent is listed with its own live and most recent request; finished subagents are counted in `subagentsWithoutLiveSession` |
 | `logs [--level L] [--since MS] [--limit N]` | The tail of omp's log file, filtered to this process and session. Lines are redacted and capped at 2000 characters |
 
 ### Events
@@ -103,7 +103,7 @@ A queue draining, or a turn ending, does not mean the task is complete. The `run
 
 These need `--session` and do not ask for confirmation, because they only stop work:
 
-- `abort` stops the current run. A run already in flight still counts any tokens it used.
+- `abort` stops the current run the way the terminal interrupt does: goal continuation and loop replay stop first, so the aborted turn does not start another. The reply lists what stopped. A run already in flight still counts any tokens it used.
 - `cancel-subagent --id <id>` stops a subagent this session started. A tombstone is recorded so it is not revived when the session is restored.
 - `job-cancel --id <id>` cancels a background job.
 
@@ -143,4 +143,4 @@ Requests that cannot be routed to a host, or that hit an ambiguous one, fail in 
   - schedules with `schedule_list`, `schedule_add` and `schedule_cancel` (prompts are delivered while the RPC process runs);
   - bounded loops with `loop_start`, `loop_stop` and `loop_status`;
   - reading with `get_subagents`, `get_subagent_messages`, `get_todos`, `get_jobs`, `get_session_stats` and `cancel_subagent`.
-- `trace` covers only the live and most recent request of the main session.
+- `trace` keeps only the live and most recent request per session (the monitor omp keeps), and never request or response bodies.

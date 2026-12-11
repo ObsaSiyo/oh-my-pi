@@ -5,11 +5,14 @@
 import { cancelAgentRegistration } from "../async/job-control";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { AgentRegistry } from "../registry/agent-registry";
-import { AGENT_KILL_LABEL, USER_INTERRUPT_LABEL } from "../session/messages";
+import { AGENT_KILL_LABEL } from "../session/messages";
 import type { ObservationContext, ObservationModule } from "./observe-context";
 import { bounded, type ObservationJournal } from "./observation";
 
-export type ApprovalState = "pending" | "approved" | "denied" | "timeout" | "cancelled" | "stale";
+export type ApprovalState = "pending" | "approved" | "answered" | "denied" | "timeout" | "cancelled" | "stale";
+
+/** How a dialog closed; `answered` is a select/input/editor dialog that returned a value. */
+export type DialogOutcome = Exclude<ApprovalState, "pending">;
 
 export interface ApprovalRecord {
 	approvalId: string;
@@ -67,7 +70,7 @@ export class ApprovalRegistry {
 		return approvalId;
 	}
 
-	resolve(id: string, state: "approved" | "denied" | "timeout" | "cancelled" | "stale"): void {
+	resolve(id: string, state: DialogOutcome): void {
 		const record = this.#pending.get(id);
 		if (!record) return;
 		this.#pending.delete(id);
@@ -98,11 +101,9 @@ export function createControlObservation(ctx: ObservationContext, approvals: App
 			abort: {
 				session: true,
 				handler: async () => {
-					const session = ctx.session();
-					const wasStreaming = session.isStreaming;
-					await session.abort({ reason: USER_INTERRUPT_LABEL });
-					ctx.journal.emit("cancel", { target: "run", wasStreaming, aborted: true });
-					return { ok: true, value: { aborted: true, wasStreaming } };
+					const outcome = await ctx.interrupt();
+					ctx.journal.emit("cancel", { target: "run", ...outcome, aborted: true });
+					return { ok: true, value: { aborted: true, ...outcome } };
 				},
 			},
 			cancel_subagent: {

@@ -136,7 +136,7 @@ import {
 } from "../automation/local-endpoint";
 import { ObservationJournal } from "../automation/observation";
 import type { ApprovalOutcome, ObservationContext, ObservationModule } from "../automation/observe-context";
-import { ApprovalRegistry, createControlObservation } from "../automation/observe-control";
+import { ApprovalRegistry, createControlObservation, type DialogOutcome } from "../automation/observe-control";
 import { createJobsTodosObservation } from "../automation/observe-jobs-todos";
 import { createRunsObservation } from "../automation/observe-runs";
 import { createSubagentsObservation } from "../automation/observe-subagents";
@@ -894,6 +894,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	#loopAutoSubmitTimer: NodeJS.Timeout | undefined;
 	/** A loop start or schedule from the automation endpoint is waiting for confirmation at this terminal. */
 	#automationApprovalPending = false;
+	/** While the automation endpoint runs: records each extension/tool dialog as an approval; returns its resolver. */
+	#dialogObserver: ((kind: string, title: string, effect: string) => (state: DialogOutcome) => void) | undefined;
 	#pendingLoopIterations = 0;
 	#todoAutoClearTimer: NodeJS.Timeout | undefined;
 	#todoAutoClearGeneration = 0;
@@ -7779,8 +7781,38 @@ export class InteractiveMode implements InteractiveModeContext {
 		await runProviderSetupWizard(this);
 	}
 
-	showHookConfirm(title: string, message: string, dialogOptions?: InteractiveSelectorDialogOptions): Promise<boolean> {
-		return this.#extensionUiController.showHookConfirm(title, message, dialogOptions);
+	async showHookConfirm(
+		title: string,
+		message: string,
+		dialogOptions?: InteractiveSelectorDialogOptions,
+	): Promise<boolean> {
+		const settle = this.#dialogObserver?.("dialog:confirm", title, message);
+		try {
+			const confirmed = await this.#extensionUiController.showHookConfirm(title, message, dialogOptions);
+			settle?.(confirmed ? "approved" : dialogOptions?.signal?.aborted ? "timeout" : "denied");
+			return confirmed;
+		} catch (error) {
+			settle?.("cancelled");
+			throw error;
+		}
+	}
+
+	/** Run one extension/tool dialog, recording it for the automation endpoint while it is open. */
+	async #observedDialog(
+		kind: string,
+		title: string,
+		effect: string,
+		show: () => Promise<string | undefined>,
+	): Promise<string | undefined> {
+		const settle = this.#dialogObserver?.(kind, title, effect);
+		try {
+			const answer = await show();
+			settle?.(answer === undefined ? "cancelled" : "answered");
+			return answer;
+		} catch (error) {
+			settle?.("cancelled");
+			throw error;
+		}
 	}
 
 	handleCtrlC(): void {
@@ -8101,6 +8133,11 @@ export class InteractiveMode implements InteractiveModeContext {
 		let disposed = false;
 		const journal = new ObservationJournal(this.sessionManager.getSessionId());
 		const approvals = new ApprovalRegistry(journal);
+		// Extension and tool dialogs are listed too; they are still answered only at this terminal.
+		this.#dialogObserver = (kind, title, effect) => {
+			const approvalId = approvals.open(kind, title, effect, 0);
+			return state => approvals.resolve(approvalId, state);
+		};
 		// One AgentSession serves `/new` and resume; journal under whichever id the host shows now.
 		const followSession = (): void => journal.switchSession(this.sessionManager.getSessionId());
 		const observationContext: ObservationContext = {
@@ -8108,6 +8145,21 @@ export class InteractiveMode implements InteractiveModeContext {
 			session: () => this.session,
 			sessionId: () => this.sessionManager.getSessionId(),
 			approve: (kind, title, message) => approve(kind, title, message, this.sessionManager.getSessionId()),
+			interrupt: async () => {
+				const wasStreaming = this.session.isStreaming;
+				const stopped: string[] = [];
+				// Same order as the RPC abort: stop what would start the next turn, then the run.
+				if (this.goalModeEnabled) {
+					this.cancelGoalContinuation();
+					stopped.push("goal_continuation");
+				}
+				if (this.loopModeEnabled && !this.loopModePaused) {
+					this.pauseLoop();
+					stopped.push("loop");
+				}
+				await this.session.abort({ reason: USER_INTERRUPT_LABEL });
+				return { wasStreaming, stopped };
+			},
 		};
 		const runs = createRunsObservation(observationContext);
 		const modules: ObservationModule[] = [
@@ -8162,7 +8214,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			try {
 				let confirmed = false;
 				try {
-					confirmed = await this.showHookConfirm(title, message, { signal });
+					// Straight to the controller: this dialog is already recorded under its own kind.
+					confirmed = await this.#extensionUiController.showHookConfirm(title, message, { signal });
 				} catch {
 					confirmed = false;
 				}
@@ -8346,6 +8399,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			disposed = true;
 			this.#automationEndpointPath = undefined;
 			for (const detach of detachFeeds) detach();
+			this.#dialogObserver = undefined;
 			journal.close();
 			void publication?.close();
 			publication = undefined;
@@ -8375,7 +8429,12 @@ export class InteractiveMode implements InteractiveModeContext {
 		dialogOptions?: InteractiveSelectorDialogOptions,
 		extra?: { slider?: HookSelectorSlider; kind?: DialogKind },
 	): Promise<string | undefined> {
-		return this.#extensionUiController.showHookSelector(title, options, dialogOptions, extra);
+		return this.#observedDialog(
+			"dialog:select",
+			title,
+			options.map(option => (typeof option === "string" ? option : option.label)).join("\n"),
+			() => this.#extensionUiController.showHookSelector(title, options, dialogOptions, extra),
+		);
 	}
 
 	hideHookSelector(): void {
@@ -8388,7 +8447,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		dialogOptions?: ExtensionUIDialogOptions,
 		extra?: { kind?: DialogKind },
 	): Promise<string | undefined> {
-		return this.#extensionUiController.showHookInput(title, placeholder, dialogOptions, extra);
+		return this.#observedDialog("dialog:input", title, placeholder ?? "", () =>
+			this.#extensionUiController.showHookInput(title, placeholder, dialogOptions, extra),
+		);
 	}
 
 	invalidateSecretsAutocomplete(): void {
@@ -8405,7 +8466,9 @@ export class InteractiveMode implements InteractiveModeContext {
 		dialogOptions?: ExtensionUIDialogOptions,
 		extra?: { promptStyle?: boolean; kind?: DialogKind },
 	): Promise<string | undefined> {
-		return this.#extensionUiController.showHookEditor(title, prefill, dialogOptions, extra);
+		return this.#observedDialog("dialog:editor", title, prefill ?? "", () =>
+			this.#extensionUiController.showHookEditor(title, prefill, dialogOptions, extra),
+		);
 	}
 
 	hideHookEditor(): void {

@@ -23,13 +23,14 @@ const MAX_LINE_CHARS = 500;
 const MAX_OUTPUT_CHARS = 4_000;
 const MAX_RECENT_TOOLS = 10;
 
-interface SubagentRow {
+/** One subagent of the session tree: its registry ref and/or the observer the Subagents panel renders. */
+export interface SubagentRow {
 	ref?: AgentRef;
 	observed?: ObservableSession;
 }
 
 /** This session's subagent tree, keyed by id: registry refs plus file-less ones only the observers track. */
-function ownedRows(session: AgentSession): Map<string, SubagentRow> {
+export function ownedSubagents(session: AgentSession): Map<string, SubagentRow> {
 	const observers = session.subagentObservers;
 	const rootFile = session.sessionFile;
 	const rootId = session.sessionManager.getSessionId();
@@ -122,7 +123,7 @@ export function createSubagentsObservation(ctx: ObservationContext): Observation
 
 	const emitProgress = (id: string, entry: Tracked): void => {
 		entry.timer = undefined;
-		const row = ownedRows(ctx.session()).get(id);
+		const row = ownedSubagents(ctx.session()).get(id);
 		if (!row) return;
 		entry.lastEmit = Date.now();
 		const { status, stage, toolCount, tokens, cost, currentTool, lastIntent, contextPercent } = describe(id, row);
@@ -134,7 +135,7 @@ export function createSubagentsObservation(ctx: ObservationContext): Observation
 	};
 
 	const sync = (): void => {
-		const rows = ownedRows(ctx.session());
+		const rows = ownedSubagents(ctx.session());
 		const now = Date.now();
 		for (const [id, row] of rows) {
 			const active = row.observed?.status === "active";
@@ -173,7 +174,7 @@ export function createSubagentsObservation(ctx: ObservationContext): Observation
 		ops: {
 			subagents: {
 				handler: () => {
-					const rows = [...ownedRows(ctx.session())];
+					const rows = [...ownedSubagents(ctx.session())];
 					return {
 						ok: true,
 						value: {
@@ -192,7 +193,7 @@ export function createSubagentsObservation(ctx: ObservationContext): Observation
 					if (typeof fromByte !== "number" || !Number.isInteger(fromByte) || fromByte < 0) {
 						return { ok: false, error: "invalid_argument", message: "fromByte must be a non-negative integer" };
 					}
-					const row = ownedRows(ctx.session()).get(subagentId);
+					const row = ownedSubagents(ctx.session()).get(subagentId);
 					const sessionFile = row?.ref?.sessionFile ?? row?.observed?.sessionFile;
 					if (!sessionFile) {
 						return {
@@ -222,7 +223,7 @@ export function createSubagentsObservation(ctx: ObservationContext): Observation
 		},
 		status: () => {
 			let running = 0;
-			for (const row of ownedRows(ctx.session()).values()) if (row.observed?.status === "active") running++;
+			for (const row of ownedSubagents(ctx.session()).values()) if (row.observed?.status === "active") running++;
 			return { subagentsRunning: running };
 		},
 		attach: () => {

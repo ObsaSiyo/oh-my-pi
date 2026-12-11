@@ -46,6 +46,7 @@ beforeEach(() => {
 		session: () => session,
 		sessionId: () => ROOT_ID,
 		approve: async () => "ok",
+		interrupt: async () => ({ wasStreaming: false, stopped: [] }),
 	};
 });
 
@@ -179,5 +180,26 @@ describe("subagents observation", () => {
 			detach();
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("trace across the subagent tree", () => {
+	test("reads each live subagent's own request monitor and counts finished ones", async () => {
+		const { RequestMonitor } = await import("@oh-my-pi/pi-coding-agent/session/request-trace");
+		const { createTraceLogsObservation } = await import("@oh-my-pi/pi-coding-agent/automation/observe-trace-logs");
+		const childRequests = new RequestMonitor();
+		register("Live", "Main");
+		register("Done", "Main");
+		const live = AgentRegistry.global().get("Live");
+		if (!live) throw new Error("missing ref");
+		AgentRegistry.global().register({ ...live, session: { requests: childRequests } as unknown as AgentSession });
+		const rootRequests = new RequestMonitor();
+		const session = { ...ctx.session(), requests: rootRequests } as unknown as AgentSession;
+		const module = createTraceLogsObservation({ ...ctx, session: () => session });
+		const result = await module.ops.trace.handler({});
+		expect(result).toMatchObject({
+			ok: true,
+			value: { subagents: [{ subagentId: "Live", traces: [] }], subagentsWithoutLiveSession: 1 },
+		});
 	});
 });

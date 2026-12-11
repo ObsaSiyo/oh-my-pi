@@ -28,6 +28,7 @@ function setup(outcome: ApprovalOutcome = "ok") {
 			approvals.push(kind);
 			return outcome;
 		},
+		interrupt: async () => ({ wasStreaming: false, stopped: [] }),
 	};
 	const logFile = path.join(dir, "omp.log");
 	const module = createTraceLogsObservation(ctx, { logFile: () => logFile, captureDir: dir });
