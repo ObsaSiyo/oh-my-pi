@@ -681,6 +681,8 @@ export class Supervisor {
 		if (outcome.status === "completed") this.#deps.wakes.markDelivered(run.wakeId);
 		else if (outcome.status === "retry") this.#deps.wakes.markFailed(run.wakeId, outcome.error, false, retryAt);
 		else this.#deps.wakes.markFailed(run.wakeId, outcome.error, true);
+		const cwd = (await this.#deps.bots.get(session.botId))?.cwd;
+		const endHead = cwd ? await this.#deps.headSha?.(cwd).catch(() => undefined) : undefined;
 		await this.#deps.journal(session.botId, "run_end", {
 			wakeId: run.wakeId,
 			requestId: run.requestId,
@@ -695,6 +697,7 @@ export class Supervisor {
 					}
 				: {}),
 			...(run.summary ? { summary: run.summary } : {}),
+			...(endHead ? { head: endHead } : {}),
 		});
 		const bot = await this.#updateBot(session.botId, {
 			state: "idle",

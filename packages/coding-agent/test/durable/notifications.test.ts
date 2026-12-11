@@ -145,4 +145,52 @@ describe("bot notifications", () => {
 		await emit("run_end", { wakeId: "w1", status: "completed", usage: usage(4.12) });
 		expect((await n.poll())[0].text).toBe("Durable bot costbot finished · 3 commits · $4.12");
 	});
+
+	it("counts only commits made between the run's start and end, not later runs'", async () => {
+		await mkBot();
+		const saved = new Map<string, CursorData>();
+		const ranges: Array<[string, string | undefined]> = [];
+		const n = session("c", saved, [], {
+			commitsSince: async (_cwd, base, end) => {
+				ranges.push([base, end]);
+				return end === undefined ? 1 : 0;
+			},
+		});
+		await n.poll();
+		await emit("run_start", { wakeId: "w1", head: "aaa" });
+		await emit("run_end", { wakeId: "w1", status: "completed" });
+		await emit("run_start", { wakeId: "w2", head: "bbb" });
+		const out = await n.poll();
+		expect(ranges).toEqual([["aaa", "bbb"]]);
+		expect(out).toEqual([]);
+	});
+
+	it("never announces a failed run as current while a newer run is running; shows it as an earlier run", async () => {
+		await mkBot();
+		const saved = new Map<string, CursorData>();
+		const n = session("st", saved, []);
+		await n.poll();
+		await emit("run_start", { wakeId: "w1" });
+		await emit("run_end", { wakeId: "w1", status: "failed", error: "budget_exhausted" });
+		await emit("run_start", { wakeId: "w2" });
+		const out = await n.poll();
+		expect(out).toHaveLength(1);
+		expect(out[0].text).toBe("Durable bot costbot: earlier run failed: budget_exhausted");
+	});
+
+	it("dedupes by event identity when the journal sequence restarts below the cursor", async () => {
+		await mkBot();
+		const saved = new Map<string, CursorData>();
+		await session("r", saved, []).poll();
+		await emit("run_end", { wakeId: "w1", status: "completed" });
+		const first = await session("r", saved, []).poll();
+		expect(first).toHaveLength(1);
+		// The journal is rewritten (supervisor restart): same event, lower sequence than the cursor.
+		const cursor = saved.get("r")!;
+		saved.set("r", cursor);
+		const events = await readBotEvents(botId, { root, limit: 2000 });
+		const rewritten = events.map(e => ({ ...e, seq: 500 }));
+		const replay = await session("r", saved, [], { readEvents: async () => rewritten }).poll();
+		expect(replay).toEqual([]);
+	});
 });

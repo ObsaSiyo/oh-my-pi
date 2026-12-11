@@ -68,7 +68,7 @@ export interface BotPanelDeps extends SurfaceDeps {
 	/** The installed build stamp, to spot a child running an older build. */
 	installedBuild?(): string | undefined;
 	/** Commits on the workspace's branch after `base` (its HEAD at run start); undefined when unknown. */
-	commitsSince(cwd: string, base: string): Promise<number | undefined>;
+	commitsSince(cwd: string, base: string, end?: string): Promise<number | undefined>;
 }
 
 export interface BotPanelRow {
@@ -348,9 +348,9 @@ export function defaultBotPanelDeps(root: string = botsRoot()): BotPanelDeps {
 			Bun.file(file)
 				.text()
 				.catch(() => undefined),
-		async commitsSince(cwd, base) {
+		async commitsSince(cwd, base, end) {
 			try {
-				return (await vcs.git(cwd)?.revListRange(base, "HEAD"))?.length;
+				return (await vcs.git(cwd)?.revListRange(base, end ?? "HEAD"))?.length;
 			} catch {
 				return undefined;
 			}

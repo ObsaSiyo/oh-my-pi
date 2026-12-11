@@ -36,7 +36,12 @@ export interface BotNotification {
 export interface CursorData {
 	/** Delivered journal sequence per bot. */
 	seqs: Record<BotId, number>;
+	/** Stable identities (`ts:type:wakeId`) of recently delivered events, per bot: survive a journal rewrite. */
+	seen?: Record<BotId, string[]>;
 }
+
+const SEEN_KEEP = 50;
+const identity = (e: BotEvent): string => `${e.ts}:${e.type}:${String(e.data.wakeId ?? "")}`;
 
 export interface CursorStore {
 	load(): CursorData | undefined;
@@ -49,7 +54,7 @@ export interface NotifierDeps {
 	listBots(): Promise<BotRecord[]>;
 	readEvents(botId: BotId, limit: number): Promise<BotEvent[]>;
 	/** Commits since a run's start HEAD, for the run's notice. */
-	commitsSince?(cwd: string, base: string): Promise<number | undefined>;
+	commitsSince?(cwd: string, base: string, end?: string): Promise<number | undefined>;
 	/** Show and send; resolve once handed over (the cursor is saved after). */
 	deliver(batch: readonly BotNotification[]): void | Promise<void>;
 	cursor: CursorStore;
@@ -62,12 +67,23 @@ const firstLine = (text: string): string =>
 		?.trim()
 		.slice(0, 120) ?? "";
 
+/** True when a run started after this run_end and has not ended: the bot is running something newer. */
+function runningSince(end: BotEvent, events: readonly BotEvent[]): boolean {
+	const later = events.filter(x => (x.seq ?? 0) > (end.seq ?? 0));
+	const start = [...later].reverse().find(x => x.type === "run_start");
+	if (!start) return false;
+	return !later.some(
+		x => x.type === "run_end" && x.data.wakeId === start.data.wakeId && (x.seq ?? 0) > (start.seq ?? 0),
+	);
+}
+
 function toNotification(
 	bot: BotRecord,
 	e: BotEvent,
 	events: readonly BotEvent[],
 	commits: number | undefined,
 ): BotNotification | undefined {
+	const earlier = e.type === "run_end" && runningSince(e, events);
 	const base = { botId: bot.id, name: bot.name, seq: e.seq ?? 0 };
 	const more = `/bots ${bot.name}`;
 	const make = (kind: NotificationKind, text: string, badge: string, tail = ""): BotNotification => ({
@@ -85,6 +101,16 @@ function toNotification(
 			...(commits !== undefined && commits > 0 ? [`${commits} commit${commits === 1 ? "" : "s"}`] : []),
 			...(cost !== undefined ? [formatCost(cost)] : []),
 		];
+		if (earlier) {
+			// A newer run is under way: this is history, not the bot's state.
+			if (status === "completed") return undefined;
+			const why = typeof e.data.error === "string" ? firstLine(e.data.error) : status;
+			return make(
+				"failed",
+				`Durable bot ${bot.name}: earlier run ${status === "failed" ? "failed" : status}: ${why}`,
+				"earlier run failed",
+			);
+		}
 		const summary = typeof e.data.summary === "string" ? firstLine(e.data.summary) : "";
 		const error = typeof e.data.error === "string" ? firstLine(e.data.error) : "";
 		if (status === "completed")
@@ -155,7 +181,7 @@ export class BotNotifier {
 			const loaded = (this.#state ??= this.#deps.cursor.load());
 			const fresh = loaded === undefined;
 			// A private copy: the store's object is the persisted one.
-			const state: CursorData = { seqs: { ...loaded?.seqs } };
+			const state: CursorData = { seqs: { ...loaded?.seqs }, seen: { ...loaded?.seen } };
 			this.#state = state;
 			const out: BotNotification[] = [];
 			let dirty = fresh;
@@ -173,15 +199,23 @@ export class BotNotifier {
 				}
 				const since = Math.max(state.seqs[bot.id] ?? 0, this.#high.get(bot.id) ?? 0);
 				const made: BotNotification[] = [];
+				const known = new Set(state.seen?.[bot.id] ?? []);
 				for (const e of events) {
-					if ((e.seq ?? 0) <= since) continue;
+					if ((e.seq ?? 0) <= since || known.has(identity(e))) continue;
 					let commits: number | undefined;
 					if (e.type === "run_end" && this.#deps.commitsSince) {
 						const start = [...events]
 							.reverse()
 							.find(s => s.type === "run_start" && s.data.wakeId === e.data.wakeId);
+						// Upper bound: this run's own end HEAD, else the next run's start HEAD; never the live HEAD.
+						const next = events.find(s => s.type === "run_start" && (s.seq ?? 0) > (e.seq ?? 0));
+						const end = typeof e.data.head === "string" ? e.data.head : (next?.data.head as string | undefined);
 						if (typeof start?.data.head === "string")
-							commits = await this.#deps.commitsSince(bot.cwd, start.data.head);
+							commits = await this.#deps.commitsSince(
+								bot.cwd,
+								start.data.head,
+								typeof end === "string" ? end : undefined,
+							);
 					}
 					const n = toNotification(bot, e, events, commits);
 					if (n) made.push(n);
@@ -189,6 +223,8 @@ export class BotNotifier {
 				if (end > since) {
 					if (made.length > 0) out.push({ ...collapse(made), seq: end });
 					highs.set(bot.id, end);
+					const ids = [...(state.seen?.[bot.id] ?? []), ...events.filter(e => (e.seq ?? 0) > since).map(identity)];
+					state.seen = { ...state.seen, [bot.id]: ids.slice(-SEEN_KEEP) };
 					dirty = true;
 				}
 			}
@@ -198,7 +234,7 @@ export class BotNotifier {
 				this.#high.set(id, seq);
 				state.seqs[id] = seq;
 			}
-			if (dirty) this.#deps.cursor.save({ seqs: { ...state.seqs } });
+			if (dirty) this.#deps.cursor.save({ seqs: { ...state.seqs }, seen: state.seen });
 			return out;
 		} finally {
 			this.#busy = false;

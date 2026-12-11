@@ -8164,7 +8164,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			anyBots,
 			listBots: () => botDeps.listBots(),
 			readEvents: (id, limit) => botDeps.readEvents(id, limit),
-			commitsSince: (cwd, base) => botDeps.commitsSince(cwd, base),
+			commitsSince: (cwd, base, end) => botDeps.commitsSince(cwd, base, end),
 			cursor: {
 				load: () => {
 					const entries = this.sessionManager.getEntries();
