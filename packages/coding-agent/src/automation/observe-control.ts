@@ -1,0 +1,136 @@
+/**
+ * Control observation: host approvals plus the reduce-only cancels (`abort`, `cancel_subagent`).
+ * Cancels go through the same core paths RPC uses; every stop is recorded as a `cancel` event.
+ */
+import { cancelAgentRegistration } from "../async/job-control";
+import { AgentLifecycleManager } from "../registry/agent-lifecycle";
+import { AgentRegistry } from "../registry/agent-registry";
+import { AGENT_KILL_LABEL, USER_INTERRUPT_LABEL } from "../session/messages";
+import type { ObservationContext, ObservationModule } from "./observe-context";
+import { bounded, type ObservationJournal } from "./observation";
+
+export type ApprovalState = "pending" | "approved" | "denied" | "timeout" | "cancelled" | "stale";
+
+export interface ApprovalRecord {
+	approvalId: string;
+	kind: string;
+	title: string;
+	effect: string;
+	createdAt: number;
+	timeoutMs: number;
+	state: ApprovalState;
+}
+
+const MAX_RESOLVED_APPROVALS = 20;
+const MAX_EFFECT_CHARS = 4_000;
+const MAX_TITLE_CHARS = 200;
+
+/** Approvals raised at the host: pending ones plus the most recent resolved ones. */
+export class ApprovalRegistry {
+	readonly #journal: ObservationJournal;
+	readonly #now: () => number;
+	readonly #pending = new Map<string, ApprovalRecord>();
+	#resolved: ApprovalRecord[] = [];
+	#seq = 0;
+
+	constructor(journal: ObservationJournal, now: () => number = Date.now) {
+		this.#journal = journal;
+		this.#now = now;
+	}
+
+	open(kind: string, title: string, effect: string, timeoutMs: number): string {
+		const approvalId = `ap-${this.#now().toString(36)}-${++this.#seq}`;
+		const boundedEffect = bounded(effect, MAX_EFFECT_CHARS);
+		const record: ApprovalRecord = {
+			approvalId,
+			kind,
+			title: bounded(title, MAX_TITLE_CHARS).text,
+			effect: boundedEffect.text,
+			createdAt: this.#now(),
+			timeoutMs,
+			state: "pending",
+		};
+		this.#pending.set(approvalId, record);
+		this.#journal.emit(
+			"approval_open",
+			{
+				kind,
+				title: record.title,
+				effect: record.effect,
+				effectTruncated: boundedEffect.truncated,
+				effectLength: boundedEffect.length,
+				timeoutMs,
+			},
+			{ approvalId },
+			{ key: `approval:${approvalId}`, state: "open" },
+		);
+		return approvalId;
+	}
+
+	resolve(id: string, state: "approved" | "denied" | "timeout" | "cancelled" | "stale"): void {
+		const record = this.#pending.get(id);
+		if (!record) return;
+		this.#pending.delete(id);
+		record.state = state;
+		this.#resolved.push(record);
+		if (this.#resolved.length > MAX_RESOLVED_APPROVALS) this.#resolved.shift();
+		this.#journal.emit(
+			"approval_end",
+			{ kind: record.kind, state, durationMs: this.#now() - record.createdAt },
+			{ approvalId: id },
+			{ key: `approval:${id}`, state: "closed" },
+		);
+	}
+
+	list(): ApprovalRecord[] {
+		return [...this.#pending.values(), ...this.#resolved].map(record => ({ ...record }));
+	}
+
+	pending(): ApprovalRecord[] {
+		return [...this.#pending.values()].map(record => ({ ...record }));
+	}
+}
+
+export function createControlObservation(ctx: ObservationContext, approvals: ApprovalRegistry): ObservationModule {
+	return {
+		ops: {
+			approvals: { handler: () => ({ ok: true, value: { approvals: approvals.list() } }) },
+			abort: {
+				session: true,
+				handler: async () => {
+					const session = ctx.session();
+					const wasStreaming = session.isStreaming;
+					await session.abort({ reason: USER_INTERRUPT_LABEL });
+					ctx.journal.emit("cancel", { target: "run", wasStreaming, aborted: true });
+					return { ok: true, value: { aborted: true, wasStreaming } };
+				},
+			},
+			cancel_subagent: {
+				session: true,
+				handler: async args => {
+					const subagentId = args.subagentId;
+					if (typeof subagentId !== "string" || subagentId.length === 0) {
+						return { ok: false, error: "invalid_argument", message: "`subagentId` must be a non-empty string." };
+					}
+					const outcome = await cancelAgentRegistration(
+						{ agentRegistry: AgentRegistry.global(), agentLifecycle: () => AgentLifecycleManager.global() },
+						ctx.session().getAgentId(),
+						subagentId,
+						AGENT_KILL_LABEL,
+					);
+					if (outcome.status === "not_found") {
+						return { ok: false, error: "not_found", message: outcome.message };
+					}
+					ctx.journal.emit(
+						"cancel",
+						{ target: "subagent", status: outcome.status, message: outcome.message },
+						{ subagentId },
+					);
+					return { ok: true, value: { subagentId, status: outcome.status, message: outcome.message } };
+				},
+			},
+		},
+		status: () => ({ approvals: approvals.pending() }),
+		attach: () => () => {},
+	};
+}

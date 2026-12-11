@@ -3200,6 +3200,34 @@ pub struct SessionState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobInfo {
+	pub id: String,
+	pub r#type: JobInfoType,
+	pub status: JobInfoStatus,
+	pub label: String,
+	/// Epoch milliseconds.
+	#[serde(rename = "startedAt")]
+	pub started_at: f64,
+	/// Newest output: a running job's progress, else its result or error; the last 4000 characters.
+	pub output: String,
+	#[serde(rename = "outputTruncated")]
+	pub output_truncated: bool,
+	#[serde(rename = "outputLength")]
+	pub output_length: i64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub intent: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pid: Option<i64>,
+	/// Epoch milliseconds.
+	#[serde(rename = "endedAt", default, skip_serializing_if = "Option::is_none")]
+	pub ended_at: Option<f64>,
+	#[serde(rename = "ownerId", default, skip_serializing_if = "Option::is_none")]
+	pub owner_id: Option<String>,
+	#[serde(rename = "agentId", default, skip_serializing_if = "Option::is_none")]
+	pub agent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PublishedShellJob {
 	pub id: String,
 	pub token: i64,
@@ -5635,6 +5663,16 @@ pub struct GetEntriesParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetTodosResult {
+	pub phases: Vec<TodoPhase>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GetJobsResult {
+	pub jobs: Vec<JobInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetTodosParams {
 	pub phases: Vec<TodoPhase>,
 }
@@ -6299,6 +6337,54 @@ impl<'de> Deserialize<'de> for LitCompleted {
 			Ok(Self)
 		} else {
 			Err(D::Error::custom(format!("expected \"completed\", got {value}")))
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum JobInfoType {
+	#[serde(rename = "bash")]
+	Bash,
+	#[serde(rename = "task")]
+	Task,
+	#[serde(rename = "eval")]
+	Eval,
+	#[serde(rename = "extension")]
+	Extension,
+}
+
+impl JobInfoType {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Bash => "bash",
+			Self::Task => "task",
+			Self::Eval => "eval",
+			Self::Extension => "extension",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum JobInfoStatus {
+	#[serde(rename = "running")]
+	Running,
+	#[serde(rename = "completed")]
+	Completed,
+	#[serde(rename = "failed")]
+	Failed,
+	#[serde(rename = "cancelled")]
+	Cancelled,
+}
+
+impl JobInfoStatus {
+	/// Wire value.
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Running => "running",
+			Self::Completed => "completed",
+			Self::Failed => "failed",
+			Self::Cancelled => "cancelled",
 		}
 	}
 }
@@ -6969,6 +7055,34 @@ impl Command for GetTreeCommand {
 
 	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
 		serde_json::from_value::<SessionTree>(data.unwrap_or_else(|| Value::Object(Map::new())))
+	}
+}
+
+/// The session's todo phases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetTodosCommand {}
+
+impl Command for GetTodosCommand {
+	const NAME: &'static str = "get_todos";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = Vec<TodoPhase>;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetTodosResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.phases)
+	}
+}
+
+/// Background jobs (/jobs, proc://), newest first, at most 200.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GetJobsCommand {}
+
+impl Command for GetJobsCommand {
+	const NAME: &'static str = "get_jobs";
+	const TIMEOUT_MS: Option<u64> = None;
+	type Output = Vec<JobInfo>;
+
+	fn decode(data: Option<Value>) -> Result<Self::Output, serde_json::Error> {
+		serde_json::from_value::<GetJobsResult>(data.unwrap_or_else(|| Value::Object(Map::new()))).map(|result| result.jobs)
 	}
 }
 

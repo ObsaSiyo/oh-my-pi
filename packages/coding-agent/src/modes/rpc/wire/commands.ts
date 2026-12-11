@@ -146,6 +146,13 @@ export const rpcCommands: readonly RpcCommandSpec[] = [
 		result: "SessionEntries",
 	},
 	{ name: "get_tree", doc: "Read the raw session tree.", result: "SessionTree" },
+	{ name: "get_todos", doc: "The session's todo phases.", result: { phases: "TodoPhase[]" }, unwrap: "phases" },
+	{
+		name: "get_jobs",
+		doc: "Background jobs (/jobs, proc://), newest first, at most 200.",
+		result: { jobs: "JobInfo[]" },
+		unwrap: "jobs",
+	},
 	{
 		name: "set_todos",
 		doc: "Replace the session's todo phases.",

@@ -30,6 +30,7 @@ import type { ConfiguredThinkingLevel } from "../../utils/render-utils";
 import type { AgentProgress } from "../../task/task-details";
 import type { RpcModelPickerResult } from "./rpc-model-picker";
 import type { SubagentEventPayload, SubagentLifecyclePayload, SubagentProgressPayload } from "../../task";
+import type { JobRow } from "../../automation/observe-jobs-todos";
 import type { TodoPhase } from "../../tools/details/todo";
 import type { LogoutAccount } from "../view-model/overlays/logout-account-selector";
 import type { LivePhase } from "../view-model/apps/live-visualizer";
@@ -93,6 +94,8 @@ export type RpcCommand =
 	| { id?: string; type: "get_available_commands" }
 	| { id?: string; type: "get_entries"; since?: string }
 	| { id?: string; type: "get_tree" }
+	| { id?: string; type: "get_todos" }
+	| { id?: string; type: "get_jobs" }
 	| { id?: string; type: "set_todos"; phases: TodoPhase[] }
 	| { id?: string; type: "set_host_tools"; tools: RpcHostToolDefinition[] }
 	| { id?: string; type: "set_host_uri_schemes"; schemes: RpcHostUriSchemeDefinition[] }
@@ -550,6 +553,8 @@ export type RpcResponse =
 			success: true;
 			data: { tree: SessionTreeNode[]; leafId: string | null };
 	  }
+	| { id?: string; type: "response"; command: "get_todos"; success: true; data: { phases: TodoPhase[] } }
+	| { id?: string; type: "response"; command: "get_jobs"; success: true; data: { jobs: JobRow[] } }
 	| { id?: string; type: "response"; command: "set_todos"; success: true; data: { todoPhases: TodoPhase[] } }
 	| { id?: string; type: "response"; command: "set_host_tools"; success: true; data: { toolNames: string[] } }
 	| { id?: string; type: "response"; command: "set_host_uri_schemes"; success: true; data: { schemes: string[] } }

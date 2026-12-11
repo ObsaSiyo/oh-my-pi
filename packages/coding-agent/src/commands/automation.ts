@@ -1,12 +1,16 @@
 /**
- * Read or control /loop, /schedule, /goal and the prompt queue in a running interactive session through its local automation endpoint.
+ * Read, follow or control a running interactive session through its local automation endpoint:
+ * /loop, /schedule, /goal and the prompt queue, plus events, subagents, jobs, todos, approvals,
+ * cancels, request traces and logs.
  */
 import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import { automationHelp as commandHelp } from "../cli/command-help";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
+import { MAX_WAIT_MS } from "../automation/observation";
 
 const ACTIONS = [
 	"status",
+	"events",
 	"queue",
 	"queue-remove",
 	"loop-start",
@@ -17,6 +21,17 @@ const ACTIONS = [
 	"goal-pause",
 	"goal-resume",
 	"goal-clear",
+	"subagents",
+	"subagent-log",
+	"jobs",
+	"todos",
+	"approvals",
+	"abort",
+	"cancel-subagent",
+	"job-cancel",
+	"trace",
+	"trace-capture",
+	"logs",
 ] as const;
 
 export default class Automation extends Command {
@@ -24,8 +39,7 @@ export default class Automation extends Command {
 
 	static args = {
 		action: Args.string({
-			description:
-				"status (default), queue, queue-remove, loop-start, loop-stop, schedule-add, schedule-cancel, goal-set, goal-pause, goal-resume or goal-clear",
+			description: `One of: ${ACTIONS.join(", ")} (default status)`,
 			required: false,
 			options: [...ACTIONS],
 		}),
@@ -48,7 +62,17 @@ export default class Automation extends Command {
 		iterations: Flags.integer({ description: "Loop bound: number of turns (loop-start)" }),
 		minutes: Flags.integer({ description: "Loop bound: minutes (loop-start)" }),
 		when: Flags.string({ description: "Due time in /schedule syntax: 2h30m, 14:05 or reset (schedule-add)" }),
-		id: Flags.integer({ description: "Scheduled prompt id (schedule-cancel)" }),
+		id: Flags.string({ description: "Scheduled prompt id (schedule-cancel), subagent id or job id" }),
+		after: Flags.integer({ description: "Event sequence to read after (events); default: the current one" }),
+		wait: Flags.integer({ description: "Seconds to wait for the next event (events), at most 30" }),
+		follow: Flags.boolean({ description: "Keep printing events as JSON lines until interrupted (events)" }),
+		limit: Flags.integer({ description: "Most entries to return (events, trace, logs)" }),
+		"from-byte": Flags.integer({ description: "Transcript byte offset to continue from (subagent-log)" }),
+		capture: Flags.string({ description: "start or stop (trace-capture)", options: ["start", "stop"] }),
+		"max-bytes": Flags.integer({ description: "Capture size cap in bytes (trace-capture start)" }),
+		level: Flags.string({ description: "Lowest log level (logs)", options: ["debug", "info", "warn", "error"] }),
+		since: Flags.integer({ description: "Only log lines at or after this epoch ms (logs)" }),
+		"request-id": Flags.string({ description: "Idempotency key: a retry with the same key never acts twice" }),
 	};
 
 	static examples = [
@@ -62,6 +86,13 @@ export default class Automation extends Command {
 		"omp automation goal-pause --session <id>",
 		"omp automation schedule-add --session <id> --when 2h --prompt 'summarize progress'",
 		"omp automation schedule-cancel --session <id> --id 2",
+		"omp automation events --follow",
+		"omp automation subagents",
+		"omp automation subagent-log --id <subagent-id>",
+		"omp automation jobs",
+		"omp automation todos",
+		"omp automation cancel-subagent --session <id> --id <subagent-id>",
+		"omp automation logs --level warn --limit 50",
 	];
 
 	async run(): Promise<void> {
@@ -76,6 +107,14 @@ export default class Automation extends Command {
 			if (!flags.prompt?.trim()) throw new CliUsageError(`automation ${action} requires --prompt`);
 			return flags.prompt;
 		};
+		const id = (): string => {
+			if (!flags.id?.trim()) throw new CliUsageError(`automation ${action} requires --id`);
+			return flags.id.trim();
+		};
+		if (action === "events" && flags.follow) {
+			await followEvents(flags.pid, flags.after);
+			return;
+		}
 		let request: AutomationRequest;
 		switch (action) {
 			case "status":
@@ -106,10 +145,13 @@ export default class Automation extends Command {
 				if (!flags.when) throw new CliUsageError("automation schedule-add requires --when");
 				request = { op: "schedule_add", sessionId: sessionId(), prompt: prompt(), when: flags.when };
 				break;
-			case "schedule-cancel":
-				if (flags.id === undefined) throw new CliUsageError("automation schedule-cancel requires --id");
-				request = { op: "schedule_cancel", sessionId: sessionId(), id: flags.id };
+			case "schedule-cancel": {
+				const scheduleId = Number(id());
+				if (!Number.isSafeInteger(scheduleId))
+					throw new CliUsageError("--id must be an integer for schedule-cancel");
+				request = { op: "schedule_cancel", sessionId: sessionId(), id: scheduleId };
 				break;
+			}
 			case "queue":
 				request = { op: "queue_prompt", sessionId: sessionId(), prompt: prompt() };
 				break;
@@ -134,7 +176,64 @@ export default class Automation extends Command {
 			case "goal-clear":
 				request = { op: "goal_clear", sessionId: sessionId() };
 				break;
+			case "events":
+				request = {
+					op: "events",
+					after: flags.after ?? 0,
+					...(flags.limit === undefined ? {} : { limit: flags.limit }),
+					waitMs: Math.min((flags.wait ?? 0) * 1000, MAX_WAIT_MS),
+				};
+				break;
+			case "subagents":
+				request = { op: "subagents" };
+				break;
+			case "subagent-log":
+				request = {
+					op: "subagent_messages",
+					subagentId: id(),
+					...(flags["from-byte"] === undefined ? {} : { fromByte: flags["from-byte"] }),
+				};
+				break;
+			case "jobs":
+				request = { op: "jobs" };
+				break;
+			case "todos":
+				request = { op: "todos" };
+				break;
+			case "approvals":
+				request = { op: "approvals" };
+				break;
+			case "abort":
+				request = { op: "abort", sessionId: sessionId() };
+				break;
+			case "cancel-subagent":
+				request = { op: "cancel_subagent", sessionId: sessionId(), subagentId: id() };
+				break;
+			case "job-cancel":
+				request = { op: "job_cancel", sessionId: sessionId(), id: id() };
+				break;
+			case "trace":
+				request = { op: "trace", ...(flags.limit === undefined ? {} : { limit: flags.limit }) };
+				break;
+			case "trace-capture":
+				if (!flags.capture) throw new CliUsageError("automation trace-capture requires --capture start|stop");
+				request = {
+					op: "trace_capture",
+					sessionId: sessionId(),
+					action: flags.capture,
+					...(flags["max-bytes"] === undefined ? {} : { maxBytes: flags["max-bytes"] }),
+				};
+				break;
+			case "logs":
+				request = {
+					op: "logs",
+					...(flags.level ? { level: flags.level } : {}),
+					...(flags.since === undefined ? {} : { since: flags.since }),
+					...(flags.limit === undefined ? {} : { limit: flags.limit }),
+				};
+				break;
 		}
+		if (flags["request-id"] && "sessionId" in request) request = { ...request, requestId: flags["request-id"] };
 		let result: AutomationResult<unknown>;
 		try {
 			result = await requestAutomation(request, { pid: flags.pid });
@@ -145,5 +244,40 @@ export default class Automation extends Command {
 		}
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 		if (!result.ok) process.exitCode = 1;
+	}
+}
+
+/** The integer `field` of an endpoint result value, if it has one. */
+function numberField(value: unknown, field: string): number | undefined {
+	if (!value || typeof value !== "object" || !(field in value)) return undefined;
+	const entry: unknown = Reflect.get(value, field);
+	return typeof entry === "number" ? entry : undefined;
+}
+
+/**
+ * `events --follow`: long-poll the journal and print each event as one JSON line. An expired
+ * cursor prints a resync line with the current status, then continues from its sequence.
+ */
+async function followEvents(pid: number | undefined, after: number | undefined): Promise<void> {
+	const read = async (request: AutomationRequest): Promise<unknown> => {
+		const result = await requestAutomation(request, { pid });
+		if (!result.ok) throw new Error(`${result.error}: ${result.message}`);
+		return result.value;
+	};
+	let cursor = after ?? numberField(await read({ op: "status" }), "sequence") ?? 0;
+	for (;;) {
+		const page = await read({ op: "events", after: cursor, waitMs: MAX_WAIT_MS - 5_000 });
+		if (!page || typeof page !== "object") return;
+		if ("expired" in page && page.expired === true) {
+			process.stdout.write(`${JSON.stringify({ type: "resync", status: await read({ op: "status" }) })}\n`);
+			cursor = numberField(page, "sequence") ?? cursor;
+			continue;
+		}
+		const events: unknown = "events" in page ? page.events : [];
+		if (!Array.isArray(events)) return;
+		for (const event of events) {
+			process.stdout.write(`${JSON.stringify(event)}\n`);
+			cursor = numberField(event, "sequence") ?? cursor;
+		}
 	}
 }

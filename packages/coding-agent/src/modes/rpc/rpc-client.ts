@@ -11,6 +11,7 @@ import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { isRecord, ptree, readJsonl, toError } from "@oh-my-pi/pi-utils";
 import type { LogoutAccount } from "../view-model/overlays/logout-account-selector";
 import type { ConfiguredThinkingLevel } from "../../utils/render-utils";
+import type { JobRow } from "../../automation/observe-jobs-todos";
 import type { TodoPhase } from "../../tools/details/todo";
 import type { FileSink } from "bun";
 import type { BashResult } from "../../exec/bash-executor";
@@ -1307,6 +1308,18 @@ export class RpcClient {
 	): Promise<{ cancelled: boolean }> {
 		const response = await this.#send({ type: "switch_session", ...target, ...model });
 		return this.#getData(response);
+	}
+
+	/** The session's todo phases. */
+	async getTodos(): Promise<TodoPhase[]> {
+		const response = await this.#send({ type: "get_todos" });
+		return this.#getData<{ phases: TodoPhase[] }>(response).phases;
+	}
+
+	/** Background jobs (/jobs, proc://), newest first, at most 200. */
+	async getJobs(): Promise<JobRow[]> {
+		const response = await this.#send({ type: "get_jobs" });
+		return this.#getData<{ jobs: JobRow[] }>(response).jobs;
 	}
 
 	/**

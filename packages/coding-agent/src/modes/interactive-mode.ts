@@ -131,8 +131,16 @@ import {
 	type AutomationEndpointPublication,
 	type AutomationHostController,
 	type AutomationStatus,
+	type ObservationOpSpec,
 	publishAutomationEndpoint,
 } from "../automation/local-endpoint";
+import { ObservationJournal } from "../automation/observation";
+import type { ApprovalOutcome, ObservationContext, ObservationModule } from "../automation/observe-context";
+import { ApprovalRegistry, createControlObservation } from "../automation/observe-control";
+import { createJobsTodosObservation } from "../automation/observe-jobs-todos";
+import { createRunsObservation } from "../automation/observe-runs";
+import { createSubagentsObservation } from "../automation/observe-subagents";
+import { createTraceLogsObservation } from "../automation/observe-trace-logs";
 import { cfgAutomationLocalEndpoint } from "../automation/settings";
 import type { TranscriptEntryLike } from "../session/transcript/transcript-entry";
 import type { BashExecutionMessage, PythonExecutionMessage } from "../session/transcript/messages";
@@ -8091,41 +8099,84 @@ export class InteractiveMode implements InteractiveModeContext {
 	#runAutomationEndpoint(announce: boolean): () => void {
 		let publication: AutomationEndpointPublication | undefined;
 		let disposed = false;
-		const status = (): AutomationStatus => ({
-			pid: process.pid,
-			sessionId: this.sessionManager.getSessionId(),
-			loop: this.loopModeEnabled
-				? {
-						state: this.loopModePaused ? "paused" : this.loopPrompt ? "running" : "waiting",
-						prompt: this.loopPrompt ?? null,
-						limit: this.loopLimit ?? null,
-					}
-				: null,
-			scheduled: this.session.scheduledPrompts.prompts.map(({ id, text, dueAt }) => ({ id, text, dueAt })),
-			goal: this.session.getGoalModeState()?.goal ?? null,
-		});
-		// Approval is one dialog at a time; the session must still be the one the request named.
+		const journal = new ObservationJournal(this.sessionManager.getSessionId());
+		const approvals = new ApprovalRegistry(journal);
+		// One AgentSession serves `/new` and resume; journal under whichever id the host shows now.
+		const followSession = (): void => journal.switchSession(this.sessionManager.getSessionId());
+		const observationContext: ObservationContext = {
+			journal,
+			session: () => this.session,
+			sessionId: () => this.sessionManager.getSessionId(),
+			approve: (kind, title, message) => approve(kind, title, message, this.sessionManager.getSessionId()),
+		};
+		const runs = createRunsObservation(observationContext);
+		const modules: ObservationModule[] = [
+			runs,
+			createSubagentsObservation(observationContext),
+			createJobsTodosObservation(observationContext),
+			createControlObservation(observationContext, approvals),
+			createTraceLogsObservation(observationContext),
+		];
+		const observe: Record<string, ObservationOpSpec> = {};
+		for (const module of modules) {
+			for (const [name, spec] of Object.entries(module.ops)) {
+				observe[name] = {
+					...spec,
+					handler: args => {
+						followSession();
+						return spec.handler(args);
+					},
+				};
+			}
+		}
+		const detachFeeds = [this.session.subscribe(followSession), ...modules.map(module => module.attach())];
+		const status = (): AutomationStatus => {
+			followSession();
+			return {
+				pid: process.pid,
+				sessionId: this.sessionManager.getSessionId(),
+				loop: this.loopModeEnabled
+					? {
+							state: this.loopModePaused ? "paused" : this.loopPrompt ? "running" : "waiting",
+							prompt: this.loopPrompt ?? null,
+							limit: this.loopLimit ?? null,
+						}
+					: null,
+				scheduled: this.session.scheduledPrompts.prompts.map(({ id, text, dueAt }) => ({ id, text, dueAt })),
+				goal: this.session.getGoalModeState()?.goal ?? null,
+				sequence: journal.sequence,
+				observation: Object.assign({}, ...modules.map(module => module.status?.() ?? {})),
+			};
+		};
+		// Approval is one dialog at a time, recorded by id; the session must still be the one the request named.
 		const approve = async (
+			kind: string,
 			title: string,
 			message: string,
 			sessionId: string,
-		): Promise<"ok" | "busy" | "denied" | "stale"> => {
+		): Promise<ApprovalOutcome> => {
 			if (this.#automationApprovalPending) return "busy";
 			this.#automationApprovalPending = true;
+			const signal = AbortSignal.timeout(120_000);
+			const approvalId = approvals.open(kind, title, message, 120_000);
 			try {
 				let confirmed = false;
 				try {
-					confirmed = await this.showHookConfirm(title, message, { signal: AbortSignal.timeout(120_000) });
+					confirmed = await this.showHookConfirm(title, message, { signal });
 				} catch {
 					confirmed = false;
 				}
-				if (this.sessionManager.getSessionId() !== sessionId || this.#isShuttingDown) return "stale";
+				if (this.sessionManager.getSessionId() !== sessionId || this.#isShuttingDown) {
+					approvals.resolve(approvalId, "stale");
+					return "stale";
+				}
+				approvals.resolve(approvalId, confirmed ? "approved" : signal.aborted ? "timeout" : "denied");
 				return confirmed ? "ok" : "denied";
 			} finally {
 				this.#automationApprovalPending = false;
 			}
 		};
-		const refusal = (outcome: "busy" | "denied" | "stale") =>
+		const refusal = (outcome: Exclude<ApprovalOutcome, "ok">) =>
 			outcome === "busy"
 				? ({ ok: false, error: "busy", message: "Another automation request is awaiting confirmation" } as const)
 				: outcome === "stale"
@@ -8144,12 +8195,14 @@ export class InteractiveMode implements InteractiveModeContext {
 		const controller: AutomationHostController = {
 			sessionId: () => this.sessionManager.getSessionId(),
 			status,
+			observe,
 			startLoop: async (prompt, limit, condition) => {
 				if (this.loopModeEnabled) {
 					return { ok: false, error: "loop_active", message: "Loop mode is already active; stop it first" };
 				}
 				const sessionId = this.sessionManager.getSessionId();
 				const outcome = await approve(
+					"loop_start",
 					"Automation: start loop?",
 					`Repeat this prompt for ${describeLoopLimit(limit)}${condition ? `, continuing ${describeLoopCondition(condition)}` : ""}:\n\n${prompt}${condition ? `\n\nThe condition runs this shell command after every turn:\n${condition.command}` : ""}`,
 					sessionId,
@@ -8174,6 +8227,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				if ("message" in resolved) return { ok: false, error: "invalid_argument", message: resolved.message };
 				const sessionId = this.sessionManager.getSessionId();
 				const outcome = await approve(
+					"schedule_add",
 					"Automation: schedule prompt?",
 					`Send this prompt at ${new Date(resolved.dueAt).toLocaleString()}:\n\n${prompt}`,
 					sessionId,
@@ -8186,13 +8240,28 @@ export class InteractiveMode implements InteractiveModeContext {
 			cancelSchedule: id => this.session.scheduledPrompts.cancel(id),
 			queuePrompt: async prompt => {
 				const sessionId = this.sessionManager.getSessionId();
-				const outcome = await approve("Automation: send prompt?", `Send this prompt:\n\n${prompt}`, sessionId);
+				const outcome = await approve(
+					"queue_prompt",
+					"Automation: send prompt?",
+					`Send this prompt:\n\n${prompt}`,
+					sessionId,
+				);
 				if (outcome !== "ok") return refusal(outcome);
 				// Same admission as a tray retry: queued behind a running turn, otherwise a new turn.
 				const queued = this.session.isStreaming;
+				const afterSequence = journal.sequence;
 				const send = queued ? this.session.followUp(prompt) : this.session.prompt(prompt);
 				Promise.resolve(send).catch((error: unknown) => this.showError(errorMessage(error)));
-				return { ok: true, value: { admission: queued ? "queued" : "started" } };
+				if (queued) return { ok: true, value: { admission: "queued", afterSequence } };
+				// A started prompt opens its run at once; hand back that run's id for correlation.
+				let runId: string | undefined;
+				for (let cursor = afterSequence; !runId;) {
+					const page = await journal.events(cursor, 50, 2_000);
+					if (page.kind !== "events" || page.events.length === 0) break;
+					runId = page.events.find(event => event.type === "run_start")?.ids?.runId;
+					cursor = page.events[page.events.length - 1]!.sequence;
+				}
+				return { ok: true, value: { admission: "started", afterSequence, runId: runId ?? runs.currentRunId() } };
 			},
 			removeQueued: (prompt, queue) => this.session.removeQueuedMessage(prompt, queue),
 			// Goal ops reuse the `/goal` handlers; a blocked command (plan/vibe mode, goals disabled) is unavailable.
@@ -8203,6 +8272,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				}
 				const sessionId = this.sessionManager.getSessionId();
 				const outcome = await approve(
+					"goal_set",
 					this.goalModeEnabled ? "Automation: replace goal?" : "Automation: set goal?",
 					`Work toward this goal until it completes:\n\n${objective}`,
 					sessionId,
@@ -8232,6 +8302,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				if (!paused) return { ok: false, error: "not_found", message: "No paused goal to resume" };
 				const sessionId = this.sessionManager.getSessionId();
 				const outcome = await approve(
+					"goal_resume",
 					"Automation: resume goal?",
 					`Resume work toward this goal:\n\n${paused.goal?.objective ?? ""}`,
 					sessionId,
@@ -8274,6 +8345,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		const stop = (): void => {
 			disposed = true;
 			this.#automationEndpointPath = undefined;
+			for (const detach of detachFeeds) detach();
+			journal.close();
 			void publication?.close();
 			publication = undefined;
 		};

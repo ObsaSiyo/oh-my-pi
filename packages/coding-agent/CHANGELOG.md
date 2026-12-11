@@ -5,6 +5,7 @@
 ### Added
 
 - `omp automation` queues prompts and controls `/goal`, `/loop` and `/schedule` in a running interactive session through an owner-only local endpoint, turned on per session with `/automation on` or for every session with `automation.localEndpoint`; anything that starts model turns asks for confirmation at the host terminal. RPC gains `schedule_list`/`schedule_add`/`schedule_cancel` and `loop_start`/`loop_stop`/`loop_status`
+- `omp automation` observes the session: `events` (numbered, long-polled, `--follow`, survives restarts as `interrupted`), `subagents` and `subagent-log` (nested and finished, matching the Subagents panel), `jobs`, `todos`, `approvals`, `trace`, `logs`, plus `abort`, `cancel-subagent` and `job-cancel`; `--request-id` makes retries act once. RPC gains `get_todos` and `get_jobs`
 
 ## [19.4.11] - 2026-12-10
 

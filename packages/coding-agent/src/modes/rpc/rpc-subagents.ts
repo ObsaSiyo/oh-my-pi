@@ -67,7 +67,15 @@ function addPruned(set: Set<string>, value: string, maxSize: number): void {
 	}
 }
 
-export async function readRpcSubagentTranscript(sessionFile: string, fromByte = 0): Promise<RpcSubagentMessagesResult> {
+/**
+ * Read the complete transcript lines after `fromByte`. With `maxBytes`, stop at the last complete line within that
+ * many bytes (a single longer line is still returned whole) and leave the rest for the next page.
+ */
+export async function readRpcSubagentTranscript(
+	sessionFile: string,
+	fromByte = 0,
+	maxBytes?: number,
+): Promise<RpcSubagentMessagesResult> {
 	let startByte = Number.isFinite(fromByte) ? Math.max(0, Math.trunc(fromByte)) : 0;
 	const file = Bun.file(sessionFile);
 	let size: number;
@@ -90,7 +98,12 @@ export async function readRpcSubagentTranscript(sessionFile: string, fromByte = 
 		reset = true;
 	}
 
-	const text = startByte >= size ? "" : await file.slice(startByte).text();
+	let text = "";
+	if (startByte < size) {
+		const end = maxBytes === undefined ? size : Math.min(size, startByte + maxBytes);
+		text = await file.slice(startByte, end).text();
+		if (end < size && !text.includes("\n")) text = await file.slice(startByte).text();
+	}
 	const lastNewline = text.lastIndexOf("\n");
 	const completeText = lastNewline >= 0 ? text.slice(0, lastNewline + 1) : "";
 	const entries = completeText.length > 0 ? parseSessionEntries(completeText) : [];

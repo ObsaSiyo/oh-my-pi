@@ -53,9 +53,69 @@ Rules:
 - Use `--pid <pid>` only when several sessions publish an endpoint and `status` shows more than one.
 - Every change must name the current session. If the session has changed since you copied its id, the request fails with `stale_session`.
 
+## Observe what the session is doing
+
+Everything here reads the same live sources the terminal shows: the Subagents panel and task rows, the jobs line and `proc://`, the todo list, `agent://` and `history://`. Nothing is copied into a second store.
+
+| Action | Shows |
+| --- | --- |
+| `status` | Loop, schedule and goal state, plus `sequence` (the current event position) and `observation`, which holds the turn state (idle, streaming, compacting or retrying), the active tool, the queue, the last reply, context use, session usage and cost, running subagents, jobs and todo counts, pending confirmations and any running trace capture |
+| `events [--after N] [--wait S] [--follow]` | Numbered events after `N`. `--wait` holds the request open for up to 30 s until the next event arrives. `--follow` prints events as JSON lines until you stop it |
+| `subagents` | The subagent tree for this session, nested and finished ones included. Each row has the agent, task, status, stage, tool count, requests, tokens, context %, cost, current tool, recent output, retry state and `agent://`/`history://` links |
+| `subagent-log --id <id> [--from-byte N]` | One page (up to 256 KiB) of a subagent's transcript, running or finished, with `nextByte` for the next page |
+| `jobs` | Background jobs (newest first) with their status, label, pid and output tail, plus `waitingOn`, the number still running |
+| `todos` | The session's todo phases and tasks |
+| `approvals` | Confirmations raised through the endpoint: pending ones and the last 20 answered, each with an id, kind, effect and final state |
+| `trace [--limit N]` | Provider request summaries for the live and most recent request: provider, model, retries, status, provider request id, timings and frame counts. Subagent traces are not included |
+| `logs [--level L] [--since MS] [--limit N]` | The tail of omp's log file, filtered to this process and session. Lines are redacted and capped at 2000 characters |
+
+### Events
+
+Every event has a `sequence`, a time, the `sessionId`, a `type`, `ids` and a bounded `data` payload. `ids` correlates the event using any of `runId`, `toolCallId`, `subagentId`, `parentId`, `jobId` and `approvalId` that apply.
+
+| Group | Types |
+| --- | --- |
+| Runs | `run_start`, `run_end` (with status, error, duration, tokens and cost) |
+| Turn activity | `tool_start`, `tool_end`, `message`, `queue`, `retry`, `notice`, `compaction`, `model_change` |
+| Subagents | `subagent_start`, `subagent_progress` (at most one per second per subagent), `subagent_end` |
+| Jobs, todos and messages | `job_start`, `job_end`, `todos`, `irc` |
+| Confirmations and stops | `approval_open`, `approval_end`, `cancel`, `trace_capture` |
+| Session | `session_switched`, `interrupted` |
+
+Things that start and finish (runs, tools, subagents, jobs, confirmations) are tracked until they close. When the session switches, the host closes, or omp restarts after a crash, anything still open is reported as an `interrupted` event with `"uncertain": true`. Its outcome is unknown, never assumed.
+
+The host keeps the last 5,000 events in memory. If your `--after` value is older than that, the reply is `{"expired": true, "sequence": N}`: read `status` again and continue from `N`. `--follow` does this for you and prints a `resync` line.
+
+Events are also written to an owner-only file per session under `~/.omp/run/automation-journal/`. At 4 MiB the file rotates, keeping one older generation. Credentials are redacted before an event is stored or sent.
+
+### Following a prompt to completion
+
+`queue` returns `afterSequence` and, for a prompt that started a turn, its `runId`. Wait for the matching `run_end`:
+
+```sh
+omp automation queue --session <id> --prompt 'run the checks' --request-id checks-1
+omp automation events --after <afterSequence> --follow
+```
+
+A queue draining, or a turn ending, does not mean the task is complete. The `run_end` status says how the run ended (`completed`, `cancelled` or `failed`).
+
+### Stop work
+
+These need `--session` and do not ask for confirmation, because they only stop work:
+
+- `abort` stops the current run. A run already in flight still counts any tokens it used.
+- `cancel-subagent --id <id>` stops a subagent this session started. A tombstone is recorded so it is not revived when the session is restored.
+- `job-cancel --id <id>` cancels a background job.
+
+`trace-capture --capture start` writes request summaries and response headers to an owner-only file. It never captures request or response bodies. Starting a capture asks for confirmation, because headers can contain secrets; `--capture stop` does not. A capture ends at its size cap (8 MiB by default, at most 32 MiB) with reason `size_limit`.
+
+### Safe retries
+
+Pass `--request-id <key>` with any change. If the same key arrives again within 10 minutes, the host replays the first answer instead of acting again, so retrying after a timeout never queues a prompt twice.
+
 ## Confirmation at the host
 
-`queue`, `loop-start`, `schedule-add`, `goal-set` and `goal-resume` cause model turns, so the session shows a confirmation dialog in its terminal. For `loop-start` with `--while` or `--until`, the dialog shows the shell command. The dialog closes after two minutes without an answer, which counts as declined. Nothing starts until someone at the host approves it. `loop-stop`, `schedule-cancel`, `queue-remove`, `goal-pause`, `goal-clear` and `status` do not prompt.
+`queue`, `loop-start`, `schedule-add`, `goal-set`, `goal-resume` and `trace-capture --capture start` show a confirmation dialog in the session's terminal. The first five start model turns; a trace capture can record secrets in response headers. For `loop-start` with `--while` or `--until`, the dialog shows the shell command. The dialog closes after two minutes without an answer, which counts as declined. Nothing starts until someone at the host approves it. Every confirmation is recorded with an id (see `approvals`). Stop and read actions do not prompt.
 
 ## Errors
 
@@ -77,4 +137,10 @@ Requests that cannot be routed to a host, or that hit an ambiguous one, fail in 
 ## Limits
 
 - Only interactive sessions publish an endpoint. Print-mode and RPC runs do not.
-- RPC clients drive their own session: they queue with `follow_up`, set goals with `goal`, and manage schedules with `schedule_list`, `schedule_add` and `schedule_cancel` (scheduled prompts are delivered while the RPC process runs). Loop mode exists only in interactive sessions.
+- RPC clients drive their own session through equivalent commands:
+  - queue with `follow_up`;
+  - goals with `goal`;
+  - schedules with `schedule_list`, `schedule_add` and `schedule_cancel` (prompts are delivered while the RPC process runs);
+  - bounded loops with `loop_start`, `loop_stop` and `loop_status`;
+  - reading with `get_subagents`, `get_subagent_messages`, `get_todos`, `get_jobs`, `get_session_stats` and `cancel_subagent`.
+- `trace` covers only the live and most recent request of the main session.

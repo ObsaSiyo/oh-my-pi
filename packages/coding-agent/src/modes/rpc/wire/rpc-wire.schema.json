@@ -285,6 +285,28 @@
 				"clientOmit": []
 			},
 			{
+				"name": "get_todos",
+				"doc": "The session's todo phases.",
+				"params": null,
+				"result": "GetTodosResult",
+				"nullable": false,
+				"unwrap": "phases",
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
+				"name": "get_jobs",
+				"doc": "Background jobs (/jobs, proc://), newest first, at most 200.",
+				"params": null,
+				"result": "GetJobsResult",
+				"nullable": false,
+				"unwrap": "jobs",
+				"timeoutMs": null,
+				"completion": null,
+				"clientOmit": []
+			},
+			{
 				"name": "set_todos",
 				"doc": "Replace the session's todo phases.",
 				"params": "SetTodosParams",
@@ -2916,6 +2938,75 @@
 			},
 			"required": [
 				"sessionId"
+			]
+		},
+		"JobInfo": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string"
+				},
+				"type": {
+					"enum": [
+						"bash",
+						"task",
+						"eval",
+						"extension"
+					],
+					"type": "string"
+				},
+				"status": {
+					"enum": [
+						"running",
+						"completed",
+						"failed",
+						"cancelled"
+					],
+					"type": "string"
+				},
+				"label": {
+					"type": "string"
+				},
+				"startedAt": {
+					"type": "number",
+					"description": "Epoch milliseconds."
+				},
+				"output": {
+					"type": "string",
+					"description": "Newest output: a running job's progress, else its result or error; the last 4000 characters."
+				},
+				"outputTruncated": {
+					"type": "boolean"
+				},
+				"outputLength": {
+					"type": "integer"
+				},
+				"intent": {
+					"type": "string"
+				},
+				"pid": {
+					"type": "integer"
+				},
+				"endedAt": {
+					"type": "number",
+					"description": "Epoch milliseconds."
+				},
+				"ownerId": {
+					"type": "string"
+				},
+				"agentId": {
+					"type": "string"
+				}
+			},
+			"required": [
+				"id",
+				"type",
+				"status",
+				"label",
+				"startedAt",
+				"output",
+				"outputTruncated",
+				"outputLength"
 			]
 		},
 		"PublishedShellJob": {
@@ -6984,6 +7075,34 @@
 					"type": "string"
 				}
 			}
+		},
+		"GetTodosResult": {
+			"type": "object",
+			"properties": {
+				"phases": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/TodoPhase"
+					}
+				}
+			},
+			"required": [
+				"phases"
+			]
+		},
+		"GetJobsResult": {
+			"type": "object",
+			"properties": {
+				"jobs": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/JobInfo"
+					}
+				}
+			},
+			"required": [
+				"jobs"
+			]
 		},
 		"SetTodosParams": {
 			"type": "object",

@@ -17564,6 +17564,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#subagentObservers = observers;
 	}
 
+	/** The subagent observers the host attached (what its Subagents panel renders). */
+	get subagentObservers(): SessionObserverRegistry | undefined {
+		return this.#subagentObservers;
+	}
+
 	/**
 	 * Register the subagent and advisor transcripts persisted under this session's file (with their usage
 	 * history) as parked registry refs, so a resumed tree's spend counts before anything opens the Agent

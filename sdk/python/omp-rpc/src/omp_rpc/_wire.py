@@ -699,6 +699,26 @@ class SessionState:
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
+class JobInfo:
+    id: str
+    type: Literal["bash", "task", "eval", "extension"]
+    status: Literal["running", "completed", "failed", "cancelled"]
+    label: str
+    started_at: float
+    """Epoch milliseconds."""
+    output: str
+    """Newest output: a running job's progress, else its result or error; the last 4000 characters."""
+    output_truncated: bool
+    output_length: int
+    intent: str | None = None
+    pid: int | None = None
+    ended_at: float | None = None
+    """Epoch milliseconds."""
+    owner_id: str | None = None
+    agent_id: str | None = None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
 class PublishedShellJob:
     id: str
     token: int
@@ -2263,6 +2283,25 @@ def parse_session_state(value: object, path: str = "SessionState") -> SessionSta
         dump_tools=defaulted(payload, "dumpTools", array(parse_tool_descriptor), path, ()),
         context_usage=optional(payload, "contextUsage", parse_context_usage, path),
         goal=defaulted(payload, "goal", nullable(parse_goal_mode_state), path, None),
+    )
+
+
+def parse_job_info(value: object, path: str = "JobInfo") -> JobInfo:
+    payload = expect_object(value, path)
+    return JobInfo(
+        id=required(payload, "id", decode_str, path),
+        type=required(payload, "type", cast('Decoder[Literal["bash", "task", "eval", "extension"]]', literal(frozenset({"bash", "task", "eval", "extension"}))), path),
+        status=required(payload, "status", cast('Decoder[Literal["running", "completed", "failed", "cancelled"]]', literal(frozenset({"running", "completed", "failed", "cancelled"}))), path),
+        label=required(payload, "label", decode_str, path),
+        started_at=required(payload, "startedAt", decode_float, path),
+        output=required(payload, "output", decode_str, path),
+        output_truncated=required(payload, "outputTruncated", decode_bool, path),
+        output_length=required(payload, "outputLength", decode_int, path),
+        intent=optional(payload, "intent", decode_str, path),
+        pid=optional(payload, "pid", decode_int, path),
+        ended_at=optional(payload, "endedAt", decode_float, path),
+        owner_id=optional(payload, "ownerId", decode_str, path),
+        agent_id=optional(payload, "agentId", decode_str, path),
     )
 
 
@@ -3866,6 +3905,16 @@ class WireClient:
         params: dict[str, object] = {}
         return parse_session_tree(self._command("get_tree", params), "get_tree")
 
+    def get_todos(self) -> tuple[TodoPhase, ...]:
+        """The session's todo phases."""
+        params: dict[str, object] = {}
+        return required(expect_object(self._command("get_todos", params), "get_todos"), "phases", array(parse_todo_phase), "get_todos")
+
+    def get_jobs(self) -> tuple[JobInfo, ...]:
+        """Background jobs (/jobs, proc://), newest first, at most 200."""
+        params: dict[str, object] = {}
+        return required(expect_object(self._command("get_jobs", params), "get_jobs"), "jobs", array(parse_job_info), "get_jobs")
+
     def set_subagent_subscription(self, level: SubagentSubscriptionLevel) -> SubagentSubscriptionLevel:
         """Select which subagent frames are forwarded."""
         params: dict[str, object] = {}
@@ -4565,6 +4614,7 @@ __all__ = [
     "InputUiRequest",
     "InterruptMode",
     "IrcMessageEvent",
+    "JobInfo",
     "LineRange",
     "LiveConnectResult",
     "LiveEndEvent",
@@ -4770,6 +4820,7 @@ __all__ = [
     "parse_image_content",
     "parse_input_ui_request",
     "parse_irc_message_event",
+    "parse_job_info",
     "parse_line_range",
     "parse_live_connect_result",
     "parse_live_end_event",

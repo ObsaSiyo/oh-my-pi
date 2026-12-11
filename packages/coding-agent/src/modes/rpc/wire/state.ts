@@ -159,6 +159,24 @@ export const stateDefs = {
 		goal: absentAs(doc("GoalModeState | null", "Current goal mode; null when the session has no goal."), null),
 	},
 
+	JobInfo: {
+		id: "string",
+		type: "'bash' | 'task' | 'eval' | 'extension'",
+		status: "'running' | 'completed' | 'failed' | 'cancelled'",
+		label: "string",
+		"intent?": "string",
+		"pid?": "number.integer",
+		startedAt: doc("number", "Epoch milliseconds."),
+		"endedAt?": doc("number", "Epoch milliseconds."),
+		"ownerId?": "string",
+		"agentId?": "string",
+		output: doc(
+			"string",
+			"Newest output: a running job's progress, else its result or error; the last 4000 characters.",
+		),
+		outputTruncated: "boolean",
+		outputLength: "number.integer",
+	},
 	PublishedShellJob: {
 		id: "string",
 		token: "number.integer",

@@ -2633,6 +2633,96 @@ func (v *SessionState) decodeFrom(raw map[string]json.RawMessage) error {
 	return nil
 }
 
+type JobInfo struct {
+	ID     string        `json:"id"`
+	Type   JobInfoType   `json:"type"`
+	Status JobInfoStatus `json:"status"`
+	Label  string        `json:"label"`
+	// Epoch milliseconds.
+	StartedAt float64 `json:"startedAt"`
+	// Newest output: a running job's progress, else its result or error; the last 4000 characters.
+	Output          string  `json:"output"`
+	OutputTruncated bool    `json:"outputTruncated"`
+	OutputLength    int64   `json:"outputLength"`
+	Intent          *string `json:"intent,omitempty"`
+	Pid             *int64  `json:"pid,omitempty"`
+	// Epoch milliseconds.
+	EndedAt *float64 `json:"endedAt,omitempty"`
+	OwnerID *string  `json:"ownerId,omitempty"`
+	AgentID *string  `json:"agentId,omitempty"`
+}
+
+func (v *JobInfo) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "JobInfo", v.decodeFrom)
+}
+
+func (v *JobInfo) decodeFrom(raw map[string]json.RawMessage) error {
+	var out JobInfo
+	d := fieldDecoder{raw: raw, owner: "JobInfo"}
+	d.required("id", &out.ID)
+	d.required("type", &out.Type)
+	d.required("status", &out.Status)
+	d.required("label", &out.Label)
+	d.required("startedAt", &out.StartedAt)
+	d.required("output", &out.Output)
+	d.required("outputTruncated", &out.OutputTruncated)
+	d.required("outputLength", &out.OutputLength)
+	d.optional("intent", &out.Intent)
+	d.optional("pid", &out.Pid)
+	d.optional("endedAt", &out.EndedAt)
+	d.optional("ownerId", &out.OwnerID)
+	d.optional("agentId", &out.AgentID)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type JobInfoType string
+
+const (
+	JobInfoTypeBash      JobInfoType = "bash"
+	JobInfoTypeTask      JobInfoType = "task"
+	JobInfoTypeEval      JobInfoType = "eval"
+	JobInfoTypeExtension JobInfoType = "extension"
+)
+
+func (v *JobInfoType) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "JobInfoType")
+	if err != nil {
+		return err
+	}
+	switch value := JobInfoType(s); value {
+	case JobInfoTypeBash, JobInfoTypeTask, JobInfoTypeEval, JobInfoTypeExtension:
+		*v = value
+		return nil
+	}
+	return unknownValue("JobInfoType", s)
+}
+
+type JobInfoStatus string
+
+const (
+	JobInfoStatusRunning   JobInfoStatus = "running"
+	JobInfoStatusCompleted JobInfoStatus = "completed"
+	JobInfoStatusFailed    JobInfoStatus = "failed"
+	JobInfoStatusCancelled JobInfoStatus = "cancelled"
+)
+
+func (v *JobInfoStatus) UnmarshalJSON(data []byte) error {
+	s, err := decodeString(data, "JobInfoStatus")
+	if err != nil {
+		return err
+	}
+	switch value := JobInfoStatus(s); value {
+	case JobInfoStatusRunning, JobInfoStatusCompleted, JobInfoStatusFailed, JobInfoStatusCancelled:
+		*v = value
+		return nil
+	}
+	return unknownValue("JobInfoStatus", s)
+}
+
 type PublishedShellJob struct {
 	ID          string   `json:"id"`
 	Token       int64    `json:"token"`
@@ -7823,6 +7913,44 @@ func (v *GetAvailableCommandsResult) decodeFrom(raw map[string]json.RawMessage) 
 	return nil
 }
 
+type GetTodosResult struct {
+	Phases []TodoPhase `json:"phases"`
+}
+
+func (v *GetTodosResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetTodosResult", v.decodeFrom)
+}
+
+func (v *GetTodosResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetTodosResult
+	d := fieldDecoder{raw: raw, owner: "GetTodosResult"}
+	d.required("phases", &out.Phases)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
+type GetJobsResult struct {
+	Jobs []JobInfo `json:"jobs"`
+}
+
+func (v *GetJobsResult) UnmarshalJSON(data []byte) error {
+	return decodeWith(data, "GetJobsResult", v.decodeFrom)
+}
+
+func (v *GetJobsResult) decodeFrom(raw map[string]json.RawMessage) error {
+	var out GetJobsResult
+	d := fieldDecoder{raw: raw, owner: "GetJobsResult"}
+	d.required("jobs", &out.Jobs)
+	if d.err != nil {
+		return d.err
+	}
+	*v = out
+	return nil
+}
+
 type SetTodosResult struct {
 	TodoPhases []TodoPhase `json:"todoPhases"`
 }
@@ -8618,6 +8746,20 @@ func (c Commands) GetTree(ctx context.Context) (SessionTree, error) {
 	var out SessionTree
 	err := c.call(ctx, "get_tree", nil, 0, &out)
 	return out, err
+}
+
+// GetTodos sends "get_todos": The session's todo phases.
+func (c Commands) GetTodos(ctx context.Context) ([]TodoPhase, error) {
+	var out GetTodosResult
+	err := c.call(ctx, "get_todos", nil, 0, &out)
+	return out.Phases, err
+}
+
+// GetJobs sends "get_jobs": Background jobs (/jobs, proc://), newest first, at most 200.
+func (c Commands) GetJobs(ctx context.Context) ([]JobInfo, error) {
+	var out GetJobsResult
+	err := c.call(ctx, "get_jobs", nil, 0, &out)
+	return out.Jobs, err
 }
 
 // SetTodosCommand holds the parameters of "set_todos".

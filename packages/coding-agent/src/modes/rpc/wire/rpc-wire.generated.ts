@@ -540,6 +540,25 @@ export interface SessionState {
 	goal?: GoalModeState | null;
 }
 
+export interface JobInfo {
+	id: string;
+	type: "bash" | "task" | "eval" | "extension";
+	status: "running" | "completed" | "failed" | "cancelled";
+	label: string;
+	/** Epoch milliseconds. */
+	startedAt: number;
+	/** Newest output: a running job's progress, else its result or error; the last 4000 characters. */
+	output: string;
+	outputTruncated: boolean;
+	outputLength: number;
+	intent?: string;
+	pid?: number;
+	/** Epoch milliseconds. */
+	endedAt?: number;
+	ownerId?: string;
+	agentId?: string;
+}
+
 export interface PublishedShellJob {
 	id: string;
 	token: number;
@@ -1814,6 +1833,14 @@ export interface GetEntriesParams {
 	since?: string;
 }
 
+export interface GetTodosResult {
+	phases: TodoPhase[];
+}
+
+export interface GetJobsResult {
+	jobs: JobInfo[];
+}
+
 export interface SetTodosParams {
 	phases: TodoPhase[];
 }
@@ -2160,6 +2187,8 @@ export interface RpcWireCommands {
 	get_available_commands: { params: undefined; result: GetAvailableCommandsResult };
 	get_entries: { params: GetEntriesParams; result: SessionEntries };
 	get_tree: { params: undefined; result: SessionTree };
+	get_todos: { params: undefined; result: GetTodosResult };
+	get_jobs: { params: undefined; result: GetJobsResult };
 	set_todos: { params: SetTodosParams; result: SetTodosResult };
 	set_host_tools: { params: SetHostToolsParams; result: SetHostToolsResult };
 	set_host_uri_schemes: { params: SetHostUriSchemesParams; result: SetHostUriSchemesResult };

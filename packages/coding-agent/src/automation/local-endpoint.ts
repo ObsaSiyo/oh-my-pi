@@ -21,6 +21,7 @@ import { getBaseConfigRoot, isEnoent, isFsError } from "@oh-my-pi/pi-utils";
 import type { GoalModeState } from "../goals/state";
 import type { LoopLimitConfig } from "../modes/loop-limit";
 import type { LoopConditionConfig, LoopLimitRuntime } from "../modes/view-model/status-line/loop";
+import { MAX_WAIT_MS } from "./observation";
 
 /** Discovery metadata / IPC protocol version. Mixed omp versions fail safely. */
 export const AUTOMATION_ENDPOINT_VERSION = 1;
@@ -57,6 +58,10 @@ export interface AutomationStatus {
 	scheduled: AutomationScheduledPrompt[];
 	/** The session's `/goal`; `null` when none is set. */
 	goal: GoalModeState["goal"] | null;
+	/** Journal position this snapshot reflects; continue `events` from here. */
+	sequence?: number;
+	/** Activity read from omp's live sources: turn, tools, subagents, jobs, todos, approvals. */
+	observation?: Record<string, unknown>;
 }
 
 /** Outcome a host reports for a request it refused or could not carry out. */
@@ -96,7 +101,7 @@ export interface AutomationHostController {
 	 * Ask the person at the host, then send `prompt` through the session's own queue: a follow-up
 	 * while a turn runs, otherwise a new turn.
 	 */
-	queuePrompt(prompt: string): Promise<AutomationResult<{ admission: "queued" | "started" }>>;
+	queuePrompt(prompt: string): Promise<AutomationResult<QueuedPrompt>>;
 	/** Remove one queued message by its submitted text; false when no queued message matches. */
 	removeQueued(prompt: string, queue: AutomationQueueKind): boolean;
 	/** Ask the person at the host, then set (or replace) the `/goal` and start its turns. */
@@ -107,12 +112,32 @@ export interface AutomationHostController {
 	resumeGoal(): Promise<AutomationResult<AutomationStatus>>;
 	/** Drop the `/goal`, active or paused. */
 	clearGoal(): Promise<AutomationResult<AutomationStatus>>;
+	/** Observation ops (events, subagents, jobs, todos, cancels, trace, logs); see `observation.ts`. */
+	observe?: ObservationOps;
 }
+
+/** Where a queued prompt went. `runId` names the run a started prompt opened (see `events`). */
+export interface QueuedPrompt {
+	admission: "queued" | "started";
+	/** Journal sequence at admission; the prompt's run starts after it. */
+	afterSequence: number;
+	runId?: string;
+}
+
+/** One observation op. `session` ops name the `sessionId` they act on, like control ops. */
+export interface ObservationOpSpec {
+	handler: (args: Record<string, unknown>) => Promise<AutomationResult<unknown>> | AutomationResult<unknown>;
+	session?: boolean;
+	/** Opens a confirmation dialog at the host; the client waits longer. */
+	approval?: boolean;
+}
+
+export type ObservationOps = Readonly<Record<string, ObservationOpSpec>>;
 
 export type AutomationQueueKind = "followUp" | "steering";
 
 export type AutomationRequest =
-	| { op: "status" }
+	| { op: "status"; requestId?: string }
 	| {
 			op: "loop_start";
 			sessionId: string;
@@ -129,7 +154,8 @@ export type AutomationRequest =
 	| { op: "goal_set"; sessionId: string; objective: string }
 	| { op: "goal_pause"; sessionId: string }
 	| { op: "goal_resume"; sessionId: string }
-	| { op: "goal_clear"; sessionId: string };
+	| { op: "goal_clear"; sessionId: string }
+	| ({ op: string } & Record<string, unknown>);
 
 const SESSION_OPS = new Set([
 	"loop_start",
@@ -145,7 +171,41 @@ const SESSION_OPS = new Set([
 ]);
 
 /** Ops that open a confirmation dialog at the host; their requests wait longer. */
-const APPROVAL_OPS = new Set(["loop_start", "schedule_add", "queue_prompt", "goal_set", "goal_resume"]);
+const APPROVAL_OPS = new Set([
+	"loop_start",
+	"schedule_add",
+	"queue_prompt",
+	"goal_set",
+	"goal_resume",
+	"trace_capture",
+]);
+
+/** A repeated `requestId` within this window replays the first answer instead of acting again. */
+const REQUEST_ID_TTL_MS = 10 * 60_000;
+const MAX_REMEMBERED_REQUESTS = 256;
+
+/** Per-host memory of recent `requestId`s so a client retry never acts twice (spec A12). */
+export class RequestDedupe {
+	readonly #entries = new Map<string, { at: number; result: Promise<AutomationResult<unknown>> }>();
+	readonly #now: () => number;
+
+	constructor(now: () => number = Date.now) {
+		this.#now = now;
+	}
+
+	run(requestId: string, act: () => Promise<AutomationResult<unknown>>): Promise<AutomationResult<unknown>> {
+		const now = this.#now();
+		for (const [id, entry] of this.#entries) {
+			if (now - entry.at <= REQUEST_ID_TTL_MS && this.#entries.size <= MAX_REMEMBERED_REQUESTS) break;
+			this.#entries.delete(id);
+		}
+		const seen = this.#entries.get(requestId);
+		if (seen) return seen.result;
+		const result = act();
+		this.#entries.set(requestId, { at: now, result });
+		return result;
+	}
+}
 
 interface DiscoveryMetadata {
 	version: number;
@@ -226,16 +286,32 @@ function boundStatus(status: AutomationStatus): AutomationStatus {
 export async function handleAutomationRequest(
 	controller: AutomationHostController,
 	request: Record<string, unknown>,
+	dedupe?: RequestDedupe,
 ): Promise<AutomationResult<unknown>> {
 	const { op } = request;
 	if (op === "status") return { ok: true, value: boundStatus(controller.status()) };
-	if (typeof op !== "string" || !SESSION_OPS.has(op)) {
-		return fail("invalid_operation", `Unknown operation: ${String(op)}`);
-	}
+	if (typeof op !== "string") return fail("invalid_operation", `Unknown operation: ${String(op)}`);
+	const observed = SESSION_OPS.has(op) ? undefined : controller.observe?.[op];
+	if (!SESSION_OPS.has(op) && !observed) return fail("invalid_operation", `Unknown operation: ${op}`);
+	if (observed && !observed.session) return observed.handler(request);
 	if (!nonEmptyString(request.sessionId)) return fail("invalid_argument", "sessionId is required");
 	if (request.sessionId !== controller.sessionId()) {
 		return fail("stale_session", "The host no longer shows that session; read status again");
 	}
+	const { requestId } = request;
+	if (requestId !== undefined && !nonEmptyString(requestId)) {
+		return fail("invalid_argument", "requestId must be a non-empty string");
+	}
+	const act = (): Promise<AutomationResult<unknown>> =>
+		observed ? Promise.resolve(observed.handler(request)) : routeControlOp(controller, op, request);
+	return requestId && dedupe ? dedupe.run(requestId, act) : act();
+}
+
+async function routeControlOp(
+	controller: AutomationHostController,
+	op: string,
+	request: Record<string, unknown>,
+): Promise<AutomationResult<unknown>> {
 	switch (op) {
 		case "loop_start": {
 			if (!nonEmptyString(request.prompt)) return fail("invalid_argument", "prompt must be a non-empty string");
@@ -337,6 +413,7 @@ export async function publishAutomationEndpoint(
 	const metaPath = path.join(dir, `${entryId}.json`);
 
 	const liveConnections = new Set<IpcConnection>();
+	const dedupe = new RequestDedupe();
 	const server = await IpcServer.listen(
 		endpoint,
 		{ framing: "lines", maxFrameBytes: MAX_REQUEST_BYTES },
@@ -371,7 +448,7 @@ export async function publishAutomationEndpoint(
 						respond(fail("authentication_failed", "Authentication failed"));
 						return;
 					}
-					handleAutomationRequest(controller, record).then(respond, (error: unknown) =>
+					handleAutomationRequest(controller, record, dedupe).then(respond, (error: unknown) =>
 						respond(fail("unavailable", error instanceof Error ? error.message : String(error))),
 					);
 				},
@@ -497,8 +574,11 @@ export async function requestAutomation(
 		throw new Error(`Several automation endpoints are live; pass --pid (${hosts.map(host => host.pid).join(", ")})`);
 	}
 	const host = hosts[0]!;
-	const needsApproval = APPROVAL_OPS.has(request.op);
-	const timeoutMs = needsApproval ? APPROVAL_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+	// A long-poll holds the connection for its wait; approvals for the confirmation window.
+	const waitMs = request.op === "events" && typeof request.waitMs === "number" ? request.waitMs : 0;
+	const timeoutMs = APPROVAL_OPS.has(request.op)
+		? APPROVAL_TIMEOUT_MS
+		: DEFAULT_TIMEOUT_MS + Math.min(Math.max(waitMs, 0), MAX_WAIT_MS);
 	const connection = await IpcConnection.connect(host.endpoint, {
 		framing: "lines",
 		timeoutMs,

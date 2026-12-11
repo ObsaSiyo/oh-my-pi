@@ -20,6 +20,7 @@ import { getOAuthProviders, isLoginListed } from "@oh-my-pi/pi-ai/oauth";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
 import { routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
 import { $env, isRecord, logger, Snowflake, stringifyJsonLine, toError } from "@oh-my-pi/pi-utils";
+import { jobRows } from "../../automation/observe-jobs-todos";
 import { clearPluginRootsAndCaches, resolveActiveProjectRegistryPath } from "../../discovery/helpers";
 import {
 	type ExtensionAskDialogQuestion,
@@ -2932,6 +2933,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 					leafId: session.sessionManager.getLeafId(),
 				});
 			}
+
+			case "get_todos":
+				return success(id, "get_todos", { phases: session.getTodoPhases() });
+
+			case "get_jobs":
+				return success(id, "get_jobs", { jobs: jobRows(session.asyncJobManager).jobs });
 
 			case "set_todos": {
 				session.commitTodoPhases(command.phases);

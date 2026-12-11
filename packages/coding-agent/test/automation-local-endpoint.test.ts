@@ -59,7 +59,7 @@ function fakeHost() {
 		queuePrompt: async prompt => {
 			if (!approve) return { ok: false, error: "denied", message: "no" };
 			queued.push(prompt);
-			return { ok: true, value: { admission: "queued" } };
+			return { ok: true, value: { admission: "queued", afterSequence: 0 } };
 		},
 		removeQueued: (prompt, queue) => {
 			const index = queue === "followUp" ? queued.indexOf(prompt) : -1;
@@ -119,7 +119,7 @@ describe("local automation endpoint", () => {
 		try {
 			expect(
 				await requestAutomation({ op: "queue_prompt", sessionId: "session-a", prompt: " next " }, { dir }),
-			).toEqual({ ok: true, value: { admission: "queued" } });
+			).toEqual({ ok: true, value: { admission: "queued", afterSequence: 0 } });
 			expect(
 				await requestAutomation({ op: "queue_prompt", sessionId: "session-b", prompt: "x" }, { dir }),
 			).toMatchObject({ ok: false, error: "stale_session" });
