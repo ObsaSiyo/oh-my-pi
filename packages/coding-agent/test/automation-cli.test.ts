@@ -95,6 +95,14 @@ describe("omp automation request shaping and exit codes", () => {
 		expect(run.exitCode).toBe(0);
 	});
 
+	it("sends queue --steer as a steering prompt", async () => {
+		const run = await runCli(["queue", "--session", "s1", "--steer", "--prompt", "go"], () => ({
+			ok: true,
+			value: { afterSequence: 1 },
+		}));
+		expect(run.requests[0]).toEqual({ op: "queue_prompt", sessionId: "s1", prompt: "go", mode: "steer" });
+	});
+
 	it("prints the JSON error and exits 1 when the host refuses", async () => {
 		const run = await runCli(["abort", "--session", "s1"], () => ({
 			ok: false,

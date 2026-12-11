@@ -114,6 +114,7 @@ export type BotEventType =
 	| "handback"
 	| "budget_pause"
 	| "budget_stop"
+	| "todo_steer"
 	| "supervisor_start"
 	| "interrupted";
 

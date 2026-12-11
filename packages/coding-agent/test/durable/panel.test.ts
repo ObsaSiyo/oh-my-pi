@@ -45,13 +45,44 @@ function deps(observation?: Record<string, unknown>): BotPanelDeps & { reads: nu
 		automation: async () => ({ ok: true as const, value: { observation } }),
 		pendingApprovals: async () => [],
 		now: () => 100,
+		readTaskFile: async (file: string) => (file.endsWith(".omp/tasks/cards.md") ? taskFile : undefined),
+		commitsSince: async (_cwd: string, base: string) => (base === "sha-start" ? 8 : undefined),
 	};
 	return d;
 }
 
+let taskFile = "";
+
 const u = (input: number, cost: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0, total: input, cost });
 
 describe("durable bots panel data", () => {
+	it("reports ticked cards of the task file the run's prompt names and commits since the run started", async () => {
+		taskFile = "# Cards\n- [x] 01 a\n- [X] 02 b\n- [x] 03 c\n- [x] 04 d\n- [ ] 05 e\n  - [ ] 06 f\nnot a card [x]\n";
+		const store = openBotStore(root);
+		const bot = await store.create({ name: "costbot", role: "r", cwd: tmp });
+		await store.update(bot.id, { state: "running" }, bot.revision);
+		const d = deps({ todos: { open: 5, done: 1, phases: 1 } });
+		d.pendingWakes = () => [
+			{
+				id: "w1",
+				botId: bot.id,
+				dueAt: 0,
+				source: { kind: "manual" },
+				prompt: "Implement every card in .omp/tasks/cards.md, committing each.",
+				requestId: "r1",
+				status: "delivering",
+				attempts: 0,
+			},
+		];
+		await appendBotEvent(bot.id, "run_start", { wakeId: "w1", head: "sha-start" }, { root, now: () => 20 });
+		const [row] = await loadBotPanel(d);
+		expect(row).toMatchObject({
+			todos: { done: 1, total: 6 },
+			cards: { done: 4, total: 6, file: ".omp/tasks/cards.md" },
+			commits: 8,
+		});
+	});
+
 	it("reads nothing and returns no rows when no bot exists", async () => {
 		const d = deps();
 		expect(await loadBotPanel(d)).toEqual([]);

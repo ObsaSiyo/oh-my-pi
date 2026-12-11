@@ -152,6 +152,9 @@ export default class Automation extends Command {
 		prompt: Flags.string({
 			description: "Prompt to send (queue, schedule-add), repeat (loop-start) or remove (queue-remove)",
 		}),
+		steer: Flags.boolean({
+			description: "Steer the running turn (delivered at its next tool boundary) instead of following up (queue)",
+		}),
 		queue: Flags.string({
 			description: "Queue to remove from (queue-remove)",
 			options: ["followUp", "steering"],
@@ -183,6 +186,7 @@ export default class Automation extends Command {
 	static examples = [
 		"omp automation status",
 		"omp automation queue --session <id> --prompt 'run the checks'",
+		"omp automation queue --session <id> --steer --prompt 'update your todos'",
 		"omp automation loop-start --session <id> --iterations 3 --prompt 'run the checks'",
 		"omp automation loop-start --session <id> --minutes 30 --until 'bun test' --prompt 'fix the failing tests'",
 		"omp automation loop-stop --session <id>",
@@ -355,6 +359,7 @@ async function followEvents(pid: number | undefined, after: number | undefined):
 export interface AutomationFlags {
 	session?: string;
 	prompt?: string;
+	steer?: boolean;
 	queue?: string;
 	while?: string;
 	until?: string;
@@ -428,7 +433,12 @@ export function automationRequest(action: string, flags: AutomationFlags): Autom
 			break;
 		}
 		case "queue":
-			request = { op: "queue_prompt", sessionId: sessionId(), prompt: prompt() };
+			request = {
+				op: "queue_prompt",
+				sessionId: sessionId(),
+				prompt: prompt(),
+				...(flags.steer ? { mode: "steer" as const } : {}),
+			};
 			break;
 		case "queue-remove":
 			request = {

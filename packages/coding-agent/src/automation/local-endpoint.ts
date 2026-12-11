@@ -100,9 +100,10 @@ export interface AutomationHostController {
 	cancelSchedule(id: number): boolean;
 	/**
 	 * Ask the person at the host, then send `prompt` through the session's own queue: a follow-up
-	 * while a turn runs, otherwise a new turn.
+	 * while a turn runs, otherwise a new turn. `steer` uses the steering queue instead, delivered
+	 * into the running turn at its next tool boundary.
 	 */
-	queuePrompt(prompt: string): Promise<AutomationResult<QueuedPrompt>>;
+	queuePrompt(prompt: string, mode?: AutomationQueueMode): Promise<AutomationResult<QueuedPrompt>>;
 	/** Remove one queued message by its submitted text; false when no queued message matches. */
 	removeQueued(prompt: string, queue: AutomationQueueKind): boolean;
 	/** Ask the person at the host, then set (or replace) the `/goal` and start its turns. */
@@ -136,6 +137,8 @@ export interface ObservationOpSpec {
 export type ObservationOps = Readonly<Record<string, ObservationOpSpec>>;
 
 export type AutomationQueueKind = "followUp" | "steering";
+/** How `queue_prompt` admits a prompt while a turn runs: after it (`followUp`) or into it (`steer`). */
+export type AutomationQueueMode = "followUp" | "steer";
 
 export type AutomationRequest =
 	| { op: "status"; requestId?: string }
@@ -150,7 +153,7 @@ export type AutomationRequest =
 	| { op: "loop_stop"; sessionId: string }
 	| { op: "schedule_add"; sessionId: string; prompt: string; when: string }
 	| { op: "schedule_cancel"; sessionId: string; id: number }
-	| { op: "queue_prompt"; sessionId: string; prompt: string }
+	| { op: "queue_prompt"; sessionId: string; prompt: string; mode?: AutomationQueueMode }
 	| { op: "queue_remove"; sessionId: string; prompt: string; queue: AutomationQueueKind }
 	| { op: "goal_set"; sessionId: string; objective: string }
 	| { op: "goal_pause"; sessionId: string }
@@ -391,7 +394,9 @@ async function routeControlOp(
 		}
 		case "queue_prompt":
 			if (!nonEmptyString(request.prompt)) return fail("invalid_argument", "prompt must be a non-empty string");
-			return controller.queuePrompt(request.prompt.trim());
+			if (request.mode !== undefined && request.mode !== "followUp" && request.mode !== "steer")
+				return fail("invalid_argument", 'mode must be "followUp" or "steer"');
+			return controller.queuePrompt(request.prompt.trim(), request.mode ?? "followUp");
 		case "queue_remove": {
 			if (!nonEmptyString(request.prompt)) return fail("invalid_argument", "prompt must be a non-empty string");
 			const queue = request.queue ?? "followUp";

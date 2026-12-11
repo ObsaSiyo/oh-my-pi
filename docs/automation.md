@@ -28,6 +28,7 @@ Endpoint files are removed when the session exits; files left by a killed sessio
 
    ```
    omp automation queue --session <id> --prompt 'run the checks'
+   omp automation queue --session <id> --steer --prompt 'update your todo panel'
    omp automation queue-remove --session <id> --prompt 'run the checks'
    omp automation loop-start --session <id> --iterations 3 --prompt 'run the checks'
    omp automation loop-start --session <id> --minutes 30 --prompt 'keep fixing the failing tests'
@@ -374,9 +375,13 @@ omp automation events --follow --bot reviewer
 
 `bots` lists each bot with its state, next wake, budget, cumulative cost and tokens, and last result; `bots --json` includes the totals under `usage`. Every `run_end` records the run's tokens (input, output, cache read/write, total) and cost from the bot session's own stats as `usage`, plus the session's running total as `sessionUsage`; a bot's totals are the sum of its journaled `run_end` usage. `events --bot` reads the running bot's session journal, the same [events](#events) any session publishes; bot-level events (`wake_due`, `wake_delivered`, `wake_missed`, `run_start`, `run_end`, `takeover`, `handback`, `handoff_in`, `handoff_out`, `memory_write`, `artifact`, `budget_pause`, `budget_stop`, `interrupted`, `approval_open`, `approval_end`) appear there with `botId` in their ids. A bot that is not running has no live session; use `audit` for its history.
 
+#### Todo freshness
+
+While a run is in flight the supervisor reads the bot's journal. When the bot finishes work — a `git commit`, a write that ticks a card under `.omp/tasks`, a subagent or background job ending — and its todos have not changed since the previous such signal (and no `todos` update follows in the same step), the supervisor steers the running turn with "Update your todo panel now: mark finished items done and the next one in progress, before continuing." It uses `queue_prompt` with `mode: "steer"`, delivered at the next tool boundary, and journals `todo_steer`. At most one steer per signal.
+
 #### Durable bots panel
 
-While any bot exists, the interactive TUI shows a **Durable bots** section under the Subagents one: `Durable bots · N running`, then one row per bot with its state icon, the current run's elapsed time, tokens and cost, its cumulative cost against its budget envelope (`$0.42 / $5.00`), todo progress (`3/7 todos`), active subagents, pending approvals and next wake, with its current activity or last result on a second line. Running bots are read live from their automation endpoint (`status`). The list folds to its header when every bot is idle and quiet for 10 minutes; with no bots it draws nothing and costs one directory read every 5 seconds. Click a bot, or run `/bots <name>`, for its detail: recent journal events, todos, subagents, run history with cost and tokens, last result and pending approvals. `/bots` alone lists every bot.
+While any bot exists, the interactive TUI shows a **Durable bots** section under the Subagents one: `Durable bots · N running`, then one row per bot with its state icon, the current run's elapsed time, tokens and cost, its cumulative cost against its budget envelope (`$0.42 / $5.00`), todo progress (`3/7 todos`), task progress when the run has a `.omp/tasks` file (`cards 4/6 · 8 commits`: cards ticked in the file its prompt names or it last wrote, commits since the run started; ⚠ on the todos when they lag the cards), active subagents, pending approvals and next wake, with its current activity or last result on a second line. Running bots are read live from their automation endpoint (`status`). The list folds to its header when every bot is idle and quiet for 10 minutes; with no bots it draws nothing and costs one directory read every 5 seconds. Click a bot, or run `/bots <name>`, for its detail: recent journal events, todos, subagents, run history with cost and tokens, last result and pending approvals. `/bots` alone lists every bot.
 
 ### HTTP adapter
 

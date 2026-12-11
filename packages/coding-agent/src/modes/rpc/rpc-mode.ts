@@ -87,6 +87,7 @@ import { executeAcpBuiltinSlashCommand } from "../../slash-commands/acp-builtins
 import { buildAvailableSlashCommands } from "../../slash-commands/available-commands";
 import { listLogoutAccounts, logoutCredential } from "../../slash-commands/helpers/logout";
 import type { AutomationHost, LoopEndReason } from "../../automation/host";
+import type { AutomationQueueMode } from "../../automation/local-endpoint";
 import { cfgAutomationLocalEndpoint } from "../../automation/settings";
 import { cfgSttEnabled } from "../../stt/settings";
 import { defaultLoadModeForToolName } from "../../tools/essential-tools";
@@ -2631,8 +2632,15 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	 * Send a prompt the automation endpoint approved, through the same ordered path as a host command.
 	 * Queued as a follow-up when a turn holds the session at dispatch, otherwise it starts one.
 	 */
-	const sendAutomationPrompt = async (prompt: string): Promise<"queued" | "started"> => {
-		const command: OrderedUserInput = { type: "prompt", message: prompt, streamingBehavior: "followUp" };
+	const sendAutomationPrompt = async (
+		prompt: string,
+		mode: AutomationQueueMode = "followUp",
+	): Promise<"queued" | "started"> => {
+		const command: OrderedUserInput = {
+			type: "prompt",
+			message: prompt,
+			streamingBehavior: mode === "steer" ? "steer" : "followUp",
+		};
 		inputGate.accept(command);
 		// With no request id its result frame carries no id.
 		const ticket = promptResults.begin(undefined);

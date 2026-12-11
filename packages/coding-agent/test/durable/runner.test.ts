@@ -330,6 +330,85 @@ describe("Supervisor", () => {
 		await sup.stop("test");
 	});
 
+	describe("todo freshness", () => {
+		const commit = (id: string) => [
+			{
+				type: "tool_start",
+				data: { name: "bash", args: { text: `{"command":"git commit -m card-${id}"}` } },
+				ids: { toolCallId: id },
+			},
+			{ type: "tool_end", data: { name: "bash", status: "completed" }, ids: { toolCallId: id } },
+		];
+		const todos = { type: "todos", data: { counts: { open: 1, done: 1 } } };
+
+		/** A gated run with a journal to push; each push resolves with the batch's steer decision. */
+		async function watched() {
+			const h = harness("gated");
+			h.bots.set("b1", bot("b1"));
+			wake(h, "b1", "req-todo");
+			let batch = Promise.withResolvers<string | undefined>();
+			h.deps.onTodoBatch = (_botId, steered) => {
+				batch.resolve(steered);
+				batch = Promise.withResolvers();
+			};
+			const sup = new Supervisor(h.deps);
+			const [run] = await sup.tick();
+			const proc = [...h.procs.values()][0]!;
+			const push = (events: unknown[]) => {
+				const decided = batch.promise;
+				proc.proc.stdin.write(`${JSON.stringify({ type: "test_events", events })}\n`);
+				proc.proc.stdin.flush();
+				return decided;
+			};
+			const steers = () => h.events.filter(e => e.type === "todo_steer");
+			const finish = async () => {
+				proc.proc.stdin.write(`${JSON.stringify({ type: "test_release" })}\n`);
+				proc.proc.stdin.flush();
+				await run.done;
+				killAll(h);
+				await sup.stop("test");
+			};
+			return { h, push, steers, finish };
+		}
+
+		it("steers exactly once when a commit lands with stale todos", async () => {
+			const { h, push, steers, finish } = await watched();
+			expect(await push([todos, ...commit("c1")])).toBe("commit");
+			expect(
+				await push([{ type: "tool_start", data: { name: "read" }, ids: { toolCallId: "r1" } }]),
+			).toBeUndefined();
+			expect(steers()).toHaveLength(1);
+			expect(steers()[0]!.data).toMatchObject({ signal: "commit", ok: true });
+			const steered = received(h).filter(m => m.type === "steered");
+			expect(steered).toEqual([
+				{
+					type: "steered",
+					requestId: "req-todo:todo-steer-1",
+					prompt:
+						"Update your todo panel now: mark finished items done and the next one in progress, before continuing.",
+				},
+			]);
+			await finish();
+		});
+
+		it("does not steer when a todos update follows the commit in the same step", async () => {
+			const { h, push, steers, finish } = await watched();
+			expect(await push([...commit("c1"), todos])).toBeUndefined();
+			// Updated since the previous signal: the next commit is fresh too.
+			expect(await push(commit("c2"))).toBeUndefined();
+			expect(steers()).toHaveLength(0);
+			expect(received(h).some(m => m.type === "steered")).toBe(false);
+			await finish();
+		});
+
+		it("steers when a subagent ends with stale todos", async () => {
+			const { push, steers, finish } = await watched();
+			expect(await push([{ type: "subagent_end", data: { id: "Scan", status: "completed" } }])).toBe("subagent_end");
+			expect(steers()[0]!.data).toMatchObject({ signal: "subagent_end" });
+			await finish();
+		});
+	});
+
 	it("injects the unattended directive with the budget-decision sentence and memory", async () => {
 		const h = harness("ok");
 		h.deps.memory = async () => "## Memory\n- [note] prefers small PRs";

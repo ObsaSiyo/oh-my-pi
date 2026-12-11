@@ -21,6 +21,7 @@ function startHost(
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-automation-host-"));
 	dirs.push(dir);
 	const sent: string[] = [];
+	const modes: Array<string | undefined> = [];
 	const session = {
 		subscribe: () => () => {},
 		isStreaming,
@@ -39,8 +40,9 @@ function startHost(
 		confirm: (title, _message, signal) => confirm(title, signal),
 		isShuttingDown: () => false,
 		loop: () => null,
-		sendPrompt: prompt => {
+		sendPrompt: (prompt, mode) => {
 			sent.push(prompt);
+			modes.push(mode);
 			return admit();
 		},
 		controls: () => ({}) as never,
@@ -50,8 +52,27 @@ function startHost(
 		journalOptions: { dir: null },
 	});
 	hosts.push(host);
-	return { host, sent };
+	return { host, sent, modes };
 }
+
+describe("automation host steering", () => {
+	it("steers only after the host confirms, through the session's steering admission", async () => {
+		const titles: string[] = [];
+		let approve = false;
+		const { host, sent, modes } = startHost(async title => {
+			titles.push(title);
+			return approve;
+		});
+		expect(await host.controller.queuePrompt("update todos", "steer")).toMatchObject({ ok: false, error: "denied" });
+		expect(sent).toEqual([]);
+		approve = true;
+		expect(await host.controller.queuePrompt("update todos", "steer")).toMatchObject({ ok: true });
+		expect(titles).toHaveLength(2);
+		expect(sent).toEqual(["update todos"]);
+		expect(modes).toEqual(["steer"]);
+		expect(host.approvals.list().map(a => a.kind)).toEqual(["queue_prompt", "queue_prompt"]);
+	});
+});
 
 describe("automation host confirmation", () => {
 	it("refuses a second request as busy while the first confirmation is open", async () => {

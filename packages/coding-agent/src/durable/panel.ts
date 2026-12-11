@@ -5,6 +5,8 @@
  * for a bot with a live host, its automation endpoint (`status`, `todos`, `subagents`).
  */
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { defaultSurfaceDeps } from "./cli/surfaces";
@@ -35,6 +37,10 @@ export interface BotPanelDeps extends SurfaceDeps {
 	automation(pid: number, request: AutomationRequest): Promise<AutomationResult<unknown>>;
 	pendingApprovals(botId: BotId): Promise<InboxItem[]>;
 	now(): number;
+	/** A task file's text; undefined when unreadable. */
+	readTaskFile(file: string): Promise<string | undefined>;
+	/** Commits on the workspace's branch after `base` (its HEAD at run start); undefined when unknown. */
+	commitsSince(cwd: string, base: string): Promise<number | undefined>;
 }
 
 export interface BotPanelRow {
@@ -51,6 +57,10 @@ export interface BotPanelRow {
 	/** USD envelope: cumulative journaled cost against its ceiling. */
 	budget?: { workflowId: string; spent: number; ceiling: number; unit: string | null; status: string };
 	todos?: { done: number; total: number };
+	/** Ticked cards of the run's task file (`.omp/tasks/…`), when one is linked. */
+	cards?: { done: number; total: number; file: string };
+	/** Commits on the bot's branch since its last run started. */
+	commits?: number;
 	subagents?: number;
 	nextWakeAt?: number;
 	/** One line: current activity while running, else the last result. */
@@ -177,7 +187,79 @@ export function defaultBotPanelDeps(root: string = botsRoot()): BotPanelDeps {
 		automation: (pid, request) => requestAutomation(request, { pid }),
 		pendingApprovals: botId => pending(botId, { root }),
 		now: Date.now,
+		readTaskFile: file =>
+			Bun.file(file)
+				.text()
+				.catch(() => undefined),
+		async commitsSince(cwd, base) {
+			try {
+				return (await vcs.git(cwd)?.revListRange(base, "HEAD"))?.length;
+			} catch {
+				return undefined;
+			}
+		},
 	};
+}
+
+/** Task card checkboxes: `- [x] …` (done) or `- [ ] …`. */
+const CARD_RE = /^\s*[-*+]\s+\[([ xX])\]/gm;
+/** A `.omp/tasks/…` path in a prompt or tool args. */
+const TASK_FILE_RE = /[^\s"'`()<>]*\.omp\/tasks\/[^\s"'`()<>]+/;
+/** Tools whose args name the file they write. */
+const FILE_TOOLS: Record<string, true> = { write: true, edit: true, ast_edit: true };
+
+/** Ticked and total cards in a task file's text; undefined when it has none. */
+export function countCards(text: string): { done: number; total: number } | undefined {
+	let done = 0;
+	let total = 0;
+	for (const match of text.matchAll(CARD_RE)) {
+		total++;
+		if (match[1] !== " ") done++;
+	}
+	return total > 0 ? { done, total } : undefined;
+}
+
+/**
+ * The run's task file: the one its wake prompt names, else the newest `.omp/tasks` file the bot
+ * wrote (from `tool_start` args).
+ */
+export function linkedTaskFile(prompt: string | undefined, events: readonly BotEvent[]): string | undefined {
+	const named = prompt?.match(TASK_FILE_RE)?.[0];
+	// Prose ends a path with punctuation: "…in .omp/tasks/cards.md, then…".
+	if (named) return named.replace(/[.,;:!?]+$/, "");
+	for (let i = events.length - 1; i >= 0; i--) {
+		const e = events[i];
+		if ((e.type as string) !== "tool_start" || !FILE_TOOLS[String(e.data.name)]) continue;
+		const args = isRecord(e.data.args) ? e.data.args.text : e.data.args;
+		const found = typeof args === "string" ? args.match(TASK_FILE_RE)?.[0] : undefined;
+		if (found) return found;
+	}
+	return undefined;
+}
+
+/** Cards and commits of the bot's last run; empty when it has no task file or start HEAD. */
+async function runProgress(
+	deps: BotPanelDeps,
+	bot: { id: BotId; cwd: string } | undefined,
+	events: readonly BotEvent[],
+): Promise<Pick<BotPanelRow, "cards" | "commits">> {
+	if (!bot) return {};
+	let start: BotEvent | undefined;
+	for (let i = events.length - 1; i >= 0 && !start; i--) if (events[i].type === "run_start") start = events[i];
+	const wakeId = typeof start?.data.wakeId === "string" ? start.data.wakeId : undefined;
+	const wake = wakeId ? (await deps.pendingWakes(bot.id)).find(w => w.id === wakeId) : undefined;
+	const out: Pick<BotPanelRow, "cards" | "commits"> = {};
+	const file = linkedTaskFile(wake?.prompt, events);
+	if (file) {
+		const text = await deps.readTaskFile(path.resolve(bot.cwd, file));
+		const cards = text === undefined ? undefined : countCards(text);
+		if (cards) out.cards = { ...cards, file };
+	}
+	if (typeof start?.data.head === "string") {
+		const commits = await deps.commitsSince(bot.cwd, start.data.head);
+		if (commits !== undefined) out.commits = commits;
+	}
+	return out;
 }
 
 /** Whether any bot exists, at the cost of one `readdir` (none while the root is missing). */
@@ -200,7 +282,7 @@ async function observe(deps: BotPanelDeps, botId: BotId) {
 export async function loadBotPanel(deps: BotPanelDeps): Promise<BotPanelRow[]> {
 	if (!(await anyBots(deps.root))) return [];
 	const [rows, bots] = await Promise.all([statusRows(deps), deps.listBots()]);
-	const reasons = new Map(bots.map(b => [b.id, b.pausedReason]));
+	const byId = new Map(bots.map(b => [b.id, b]));
 	return Promise.all(
 		rows.map(async status => {
 			const [events, approvals, live] = await Promise.all([
@@ -210,7 +292,8 @@ export async function loadBotPanel(deps: BotPanelDeps): Promise<BotPanelRow[]> {
 					? undefined
 					: observe(deps, status.id).catch(() => undefined),
 			]);
-			return buildRow(status, events, live?.observation, approvals.length, reasons.get(status.id));
+			const row = buildRow(status, events, live?.observation, approvals.length, byId.get(status.id)?.pausedReason);
+			return Object.assign(row, await runProgress(deps, byId.get(status.id), events));
 		}),
 	);
 }
@@ -248,7 +331,10 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 				...(typeof s.tokens === "number" ? { tokens: s.tokens } : {}),
 				...(typeof s.cost === "number" ? { cost: s.cost } : {}),
 			});
-	const row = buildRow(status, events, live.observation, approvals.length, bot?.pausedReason);
+	const row = Object.assign(
+		buildRow(status, events, live.observation, approvals.length, bot?.pausedReason),
+		await runProgress(deps, bot, events),
+	);
 	return {
 		row,
 		events: events.slice(-50),

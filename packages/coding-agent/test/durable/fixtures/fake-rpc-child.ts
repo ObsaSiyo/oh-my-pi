@@ -14,6 +14,9 @@
  * the endpoint queued is logged as `{"type":"queued_prompt", requestId, prompt}`.
  * `get_session_stats` answers cumulative usage: FAKE_RPC_STATS `{base, step}` (tokens + cost), the
  * base plus one step per prompt run; zeros when unset.
+ * `test_events {events}` appends journal events the endpoint's `events` op long-polls (unbounded wait;
+ * a dead child fails the poll). `queue_prompt` with `mode: "steer"` asks the client to confirm
+ * (`ui-steer-<n>`), then logs `{"type":"steered", requestId, prompt}` instead of starting a run.
  */
 import * as fs from "node:fs";
 
@@ -54,6 +57,38 @@ function sessionStats() {
 	};
 }
 
+const journal: Array<Record<string, unknown> & { sequence: number }> = [];
+let journalWaiters: Array<() => void> = [];
+const steerConfirms = new Map<string, (confirmed: boolean) => void>();
+let steers = 0;
+
+async function events(req: Record<string, unknown>): Promise<unknown> {
+	const after = typeof req.after === "number" ? req.after : 0;
+	while (!journal.some(e => e.sequence > after)) {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		journalWaiters.push(resolve);
+		await promise;
+	}
+	const page = journal.filter(e => e.sequence > after);
+	return { ok: true, value: { events: page, sequence: page[page.length - 1]!.sequence, floor: 0, heartbeatAt: 0 } };
+}
+
+async function steer(req: Record<string, unknown>): Promise<unknown> {
+	const id = `ui-steer-${++steers}`;
+	const { promise, resolve } = Promise.withResolvers<boolean>();
+	steerConfirms.set(id, resolve);
+	emit({
+		type: "extension_ui_request",
+		id,
+		method: "confirm",
+		title: "Automation: send prompt?",
+		message: `Steer the running turn with this prompt:\n\n${String(req.prompt)}`,
+	});
+	if (!(await promise)) return { ok: false, error: "denied", message: "denied at the host" };
+	record({ type: "steered", requestId: req.requestId, prompt: req.prompt });
+	return { ok: true, value: { admission: "queued", afterSequence: journal.length } };
+}
+
 let enabled = false;
 let pendingPrompt: string | undefined;
 let autoConfirm: ((confirmed: boolean) => void) | undefined;
@@ -76,6 +111,7 @@ function runPrompt(requestId: string, prompt: string): void {
 async function queuePrompt(req: Record<string, unknown>): Promise<unknown> {
 	if (endpointError) return { ok: false, error: endpointError, message: `fake ${endpointError}` };
 	if (req.sessionId !== "s1") return { ok: false, error: "stale_session", message: "stale" };
+	if (req.mode === "steer") return steer(req);
 	if (mode === "endpoint-confirm") {
 		const { promise, resolve } = Promise.withResolvers<boolean>();
 		autoConfirm = resolve;
@@ -95,6 +131,7 @@ async function queuePrompt(req: Record<string, unknown>): Promise<unknown> {
 async function endpoint(req: Record<string, unknown>): Promise<unknown> {
 	if (!enabled) return { ok: false, error: "unavailable", message: "endpoint off" };
 	if (req.op === "status") return { ok: true, value: { pid: process.pid, sessionId: "s1" } };
+	if (req.op === "events") return events(req);
 	if (req.op !== "queue_prompt") return { ok: false, error: "invalid_operation", message: String(req.op) };
 	const id = typeof req.requestId === "string" ? req.requestId : undefined;
 	const prior = id ? answered.get(id) : undefined;
@@ -122,11 +159,22 @@ for await (const chunk of Bun.stdin.stream()) {
 		} else if (msg.type === "test_automation") {
 			void endpoint(msg.req).then(result => emit({ type: "test_automation_result", key: msg.key, result }));
 		} else if (msg.type === "extension_ui_response") {
-			if (msg.id === "ui-auto" && autoConfirm) {
+			const steerConfirm = steerConfirms.get(msg.id);
+			if (steerConfirm) {
+				steerConfirms.delete(msg.id);
+				steerConfirm(msg.confirmed === true);
+			} else if (msg.id === "ui-auto" && autoConfirm) {
 				const resolve = autoConfirm;
 				autoConfirm = undefined;
 				resolve(msg.confirmed === true);
 			} else emit({ type: "agent_end", messages: [], confirmed: msg.confirmed });
+		} else if (msg.type === "test_events") {
+			for (const event of msg.events as Record<string, unknown>[])
+				journal.push({ ...event, sequence: journal.length + 1 });
+			const waiters = journalWaiters;
+			journalWaiters = [];
+			for (const wake of waiters) wake();
+			emit({ type: "test_events_ack", sequence: journal.length });
 		} else if (msg.type === "test_release" && pendingPrompt) {
 			emit({ type: "agent_end", messages: [] });
 		} else if (msg.type === "get_session_stats") {

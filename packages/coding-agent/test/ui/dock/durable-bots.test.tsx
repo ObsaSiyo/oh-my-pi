@@ -69,6 +69,20 @@ describe("durableBotRowText", () => {
 		expect(durableBotRowText(bot("bot-c", { nextWakeAt: NOW - 1 }), NOW).meta).toEqual(["wake due"]);
 	});
 
+	test("task progress beside the todos, with a lag marker when the todos trail the cards", () => {
+		const progress = { state: "running" as const, cards: { done: 4, total: 6, file: ".omp/tasks/c.md" }, commits: 8 };
+		expect(durableBotRowText(bot("lag", { ...progress, todos: { done: 0, total: 6 } }), NOW).meta).toEqual([
+			"⚠ 0/6 todos",
+			"cards 4/6",
+			"8 commits",
+		]);
+		expect(durableBotRowText(bot("ok", { ...progress, todos: { done: 4, total: 6 } }), NOW).meta).toEqual([
+			"4/6 todos",
+			"cards 4/6",
+			"8 commits",
+		]);
+	});
+
 	test("waiting, paused and failed states", () => {
 		expect(durableBotRowText(bot("w", { state: "waiting_approval", pendingApprovals: 2 }), NOW)).toEqual({
 			state: "waiting approval",

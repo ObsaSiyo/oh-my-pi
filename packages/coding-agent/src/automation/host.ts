@@ -17,6 +17,7 @@ import {
 	type AutomationErrorCode,
 	type AutomationHostController,
 	type AutomationLoopState,
+	type AutomationQueueMode,
 	type AutomationStatus,
 	type ObservationOpSpec,
 	publishAutomationEndpoint,
@@ -49,7 +50,7 @@ export interface AutomationHostAdapter {
 	 * Send an approved prompt the way the composer does: queued as a follow-up while a turn runs,
 	 * otherwise a new turn. Resolves with the admission the session gave it; rejects when refused.
 	 */
-	sendPrompt(prompt: string): Promise<"queued" | "started">;
+	sendPrompt(prompt: string, mode?: AutomationQueueMode): Promise<"queued" | "started">;
 	/** Called after an approved schedule was added. */
 	onScheduled?(id: number): void;
 	/** Loop and goal controls; they use {@link AutomationHostKit.approve} before acting. */
@@ -266,11 +267,13 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 			return { ok: true, value: { id: added.id, text: added.text, dueAt: added.dueAt } };
 		},
 		cancelSchedule: id => adapter.session().scheduledPrompts.cancel(id),
-		queuePrompt: async prompt => {
+		queuePrompt: async (prompt, mode = "followUp") => {
 			const outcome = await admitThenApprove(
 				"queue_prompt",
 				"Automation: send prompt?",
-				`Send this prompt:\n\n${prompt}`,
+				mode === "steer"
+					? `Steer the running turn with this prompt:\n\n${prompt}`
+					: `Send this prompt:\n\n${prompt}`,
 				adapter.sessionId(),
 			);
 			if (outcome !== "ok") return refusal(outcome);
@@ -279,7 +282,7 @@ export function startAutomationHost(adapter: AutomationHostAdapter): AutomationH
 			const afterSequence = journal.sequence;
 			let admission: "queued" | "started";
 			try {
-				admission = await adapter.sendPrompt(prompt);
+				admission = await adapter.sendPrompt(prompt, mode);
 			} catch (error) {
 				return { ok: false, error: "unavailable", message: error instanceof Error ? error.message : String(error) };
 			}

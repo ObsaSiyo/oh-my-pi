@@ -68,7 +68,13 @@ export function durableBotRowText(row: BotPanelRow, now: number): DurableBotRowT
 	if (row.runUsage) meta.push(`${formatNumber(row.runUsage.total)} tok ${formatCost(row.runUsage.cost)}`);
 	if (row.budget) meta.push(formatBudgetPair(row.budget.spent, row.budget.ceiling));
 	else if (row.totals.runs > 0 || row.totals.cost > 0) meta.push(`${formatCost(row.totals.cost)} total`);
-	if (row.todos && row.todos.total > 0) meta.push(`${row.todos.done}/${row.todos.total} todos`);
+	if (row.todos && row.todos.total > 0) {
+		// The panel lags real progress: fewer todos done than cards ticked.
+		const lag = row.cards && row.todos.done < row.cards.done ? "⚠ " : "";
+		meta.push(`${lag}${row.todos.done}/${row.todos.total} todos`);
+	}
+	if (row.cards) meta.push(`cards ${row.cards.done}/${row.cards.total}`);
+	if (row.commits !== undefined && (row.cards || row.commits > 0)) meta.push(plural(row.commits, "commit"));
 	if (row.subagents) meta.push(plural(row.subagents, "subagent"));
 	if (row.pendingApprovals > 0) meta.push(plural(row.pendingApprovals, "pending approval"));
 	if (row.nextWakeAt !== undefined && row.state !== "running")

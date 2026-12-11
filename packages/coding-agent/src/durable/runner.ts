@@ -16,10 +16,12 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { isRecord, prompt, tryAcquireFileLock } from "@oh-my-pi/pi-utils";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
 import { evaluateAdmission } from "../budget/admission";
 import type { ChildSpawn, ManagedChild, ManagedChildState } from "../daemon/module";
+import todoSteerPrompt from "../prompts/durable/todo-steer.md" with { type: "text" };
 import unattendedTemplate from "../prompts/durable/unattended.md" with { type: "text" };
 import { defaultCollabDeps, defaultSurfaceDeps } from "./cli/surfaces";
 import { enqueueGoalResume } from "./goals";
@@ -49,6 +51,7 @@ import {
 	type InboxItem,
 	type WakeRecord,
 } from "./types";
+import { type CompletionSignal, TodoWatch } from "./todo-watch";
 import { type RunUsage, usageDelta, usageFromStats } from "./usage";
 import { openWakeQueue } from "./wakes";
 
@@ -73,6 +76,9 @@ const RETRY_BASE_MS = 2_000;
 const RETRY_MAX_MS = 5 * 60_000;
 /** Title of the endpoint's own `queue_prompt` confirmation (src/automation/host.ts). */
 const QUEUE_PROMPT_CONFIRM_TITLE = "Automation: send prompt?";
+/** Long-poll of the child's journal while a run is in flight (the endpoint caps it at 30 s). */
+const TODO_WATCH_WAIT_MS = 25_000;
+const TODO_WATCH_PAGE = 200;
 /** Endpoint refusals that guarantee the prompt was not taken, so a later retry acts at most once. */
 const RETRYABLE_ERRORS: Record<string, true> = { busy: true, stale_session: true, unavailable: true };
 
@@ -138,6 +144,10 @@ export interface SupervisorDeps {
 	beforeTick?(now: number): void | Promise<void>;
 	/** Long-lived side services (HTTP adapter, triggers); returns their stop. */
 	startServices?(): Promise<() => void | Promise<void>>;
+	/** HEAD of the bot's workspace at run start (`run_start.head`), so surfaces count the run's commits. */
+	headSha?(cwd: string): Promise<string | undefined>;
+	/** A batch of the run's journal was checked for stale todos (`steered`: the signal steered for). Tests. */
+	onTodoBatch?(botId: BotId, steered: CompletionSignal | undefined): void;
 	/** The set of child pids changed (daemon board). */
 	onChange?(): void;
 }
@@ -182,6 +192,10 @@ interface Session {
 	statsBaseline?: RunUsage;
 	/** requestId of the wake whose `queue_prompt` awaits the endpoint's answer. */
 	delivering?: string;
+	/** Todo steers awaiting the endpoint's answer (their confirmation is the supervisor's own). */
+	steering: number;
+	/** The child's session id, from the endpoint's `status`. */
+	sessionId?: string;
 	closed: boolean;
 	/** Handed to a successor host: ignore its output and exit. */
 	detached?: boolean;
@@ -309,11 +323,13 @@ export class Supervisor {
 		}
 		const run = newRun(wake.id, wake.requestId);
 		session.run = run;
+		const head = await this.#deps.headSha?.(bot.cwd).catch(() => undefined);
 		await this.#deps.journal(bot.id, "run_start", {
 			wakeId: wake.id,
 			requestId: wake.requestId,
 			source: wake.source,
 			pid: session.child.pid,
+			...(head ? { head } : {}),
 		});
 		await this.#updateBot(bot.id, { state: "running" });
 		await this.#deliver(session, run, wake);
@@ -335,6 +351,7 @@ export class Supervisor {
 			const sessionId =
 				!(status instanceof Error) && status.ok && isRecord(status.value) ? status.value.sessionId : undefined;
 			if (typeof sessionId === "string") {
+				session.sessionId = sessionId;
 				await this.#deps.hosts?.set(session.botId, { pid, sessionId });
 				const request = { op: "queue_prompt", sessionId, prompt: wake.prompt, requestId: wake.requestId };
 				result = await ask(request);
@@ -355,12 +372,71 @@ export class Supervisor {
 			session.child.kill();
 			return;
 		}
-		if (result.ok) return;
+		if (result.ok) {
+			const value = result.value;
+			const after = isRecord(value) && typeof value.afterSequence === "number" ? value.afterSequence : 0;
+			void this.#watchTodos(session, run, after);
+			return;
+		}
 		const error = `${result.error}: ${result.message}`;
 		if (RETRYABLE_ERRORS[result.error] && wake.attempts + 1 < MAX_DELIVERY_ATTEMPTS) {
 			const retryAt = this.#deps.now() + Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** wake.attempts);
 			await this.#finish(session, run, { status: "retry", error }, undefined, retryAt);
 		} else await this.#finish(session, run, { status: "failed", error });
+	}
+
+	/**
+	 * While `run` is in flight, read the child's journal and steer the bot to update its todo panel
+	 * when it finishes work (commit, task card, subagent or job end) without doing so ({@link TodoWatch}).
+	 */
+	async #watchTodos(session: Session, run: Run, after: number): Promise<void> {
+		const watch = new TodoWatch();
+		const live = () => session.run === run && !run.ended && !session.closed;
+		let cursor = after;
+		let steers = 0;
+		while (live()) {
+			let result: AutomationResult<unknown>;
+			try {
+				result = await this.#deps.automation(session.child.pid, {
+					op: "events",
+					after: cursor,
+					limit: TODO_WATCH_PAGE,
+					waitMs: TODO_WATCH_WAIT_MS,
+				});
+			} catch {
+				return;
+			}
+			if (!live() || !result.ok || !isRecord(result.value)) return;
+			const value = result.value;
+			if (typeof value.sequence === "number") cursor = value.sequence;
+			if (!Array.isArray(value.events)) continue;
+			for (const event of value.events) if (isFrame(event)) watch.observe(event);
+			const due = watch.flush();
+			if (due) await this.#steerTodos(session, run, due, ++steers);
+			this.#deps.onTodoBatch?.(session.botId, due);
+		}
+	}
+
+	async #steerTodos(session: Session, run: Run, signal: CompletionSignal, n: number): Promise<void> {
+		if (!session.sessionId) return;
+		const requestId = `${run.requestId}:todo-steer-${n}`;
+		let ok = false;
+		session.steering++;
+		try {
+			const result = await this.#deps.automation(session.child.pid, {
+				op: "queue_prompt",
+				sessionId: session.sessionId,
+				prompt: todoSteerPrompt.trim(),
+				mode: "steer",
+				requestId,
+			});
+			ok = result.ok;
+		} catch {
+			// The child went away; the run's own end settles it.
+		} finally {
+			session.steering--;
+		}
+		await this.#deps.journal(session.botId, "todo_steer", { wakeId: run.wakeId, requestId, signal, ok });
 	}
 
 	async #spawnSpec(bot: BotRecord): Promise<ChildSpawn> {
@@ -388,7 +464,7 @@ export class Supervisor {
 	}
 
 	#attach(botId: BotId, child: ManagedChild): Session {
-		const session: Session = { botId, child, ui: new AbortController(), closed: false };
+		const session: Session = { botId, child, ui: new AbortController(), closed: false, steering: 0 };
 		this.#sessions.set(botId, session);
 		const decoder = new TextDecoder();
 		let buffer = "";
@@ -461,7 +537,7 @@ export class Supervisor {
 		if (frame.type === "extension_ui_request" && typeof frame.id === "string") {
 			if (frame.method === "confirm") {
 				// The endpoint confirming the supervisor's own queue_prompt: approved by the wake itself.
-				if (session.delivering && frame.title === QUEUE_PROMPT_CONFIRM_TITLE)
+				if ((session.delivering || session.steering > 0) && frame.title === QUEUE_PROMPT_CONFIRM_TITLE)
 					send(session, { type: "extension_ui_response", id: frame.id, confirmed: true });
 				else await this.#confirm(session, frame.id, frame);
 			} else if (typeof frame.method === "string" && UI_METHODS_NEEDING_REPLY[frame.method]) {
@@ -844,6 +920,7 @@ export function defaultSupervisorDeps(
 		bots: { get: id => store.get(id), update: (id, p, r) => store.update(id, p, r) },
 		journal: appendBotEvent,
 		memory: botId => memoryContext(botId, { root }),
+		headSha: async cwd => (await vcs.git(cwd)?.headSha()) ?? undefined,
 		automation: (pid, request) => requestAutomation(request, { pid }),
 		hosts: { set: (botId, host) => writeBotHost(botId, host, root), clear: botId => clearBotHost(botId, root) },
 		wakes,

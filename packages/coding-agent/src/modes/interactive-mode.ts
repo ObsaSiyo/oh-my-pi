@@ -8303,14 +8303,15 @@ export class InteractiveMode implements InteractiveModeContext {
 							limit: this.loopLimit ?? null,
 						}
 					: null,
-			sendPrompt: prompt => {
-				// Like the composer: queued behind a running turn, otherwise a new turn; the session decides.
+			sendPrompt: (prompt, mode = "followUp") => {
+				// Like the composer: queued behind a running turn (or steered into it), otherwise a new turn;
+				// the session decides.
 				const admission = Promise.withResolvers<"queued" | "started">();
 				let queued = false;
 				let admitted = false;
 				this.session
 					.prompt(prompt, {
-						streamingBehavior: "followUp",
+						streamingBehavior: mode === "steer" ? "steer" : "followUp",
 						throwOnDrop: true,
 						onPromptQueued: () => {
 							queued = true;
