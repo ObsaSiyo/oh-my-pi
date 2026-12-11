@@ -6062,6 +6062,9 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		// path below (issue #9553): a large advisor transcript would otherwise
 		// block createAgentSession for tens of seconds while the whole file is
 		// streamed and parsed on the main thread.
+		// A durable bot's session (and, by inheritance, its subagents) is charged to the bot's envelope.
+		const botWorkflowId = process.env.OMP_BOT_WORKFLOW_ID;
+		if (botWorkflowId && sessionManager.getWorkflowId() !== botWorkflowId) sessionManager.linkWorkflow(botWorkflowId);
 		session = new AgentSession({
 			cacheWarmer,
 			costGate: options.costGate,

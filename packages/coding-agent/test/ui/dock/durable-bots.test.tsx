@@ -61,6 +61,14 @@ describe("durableBotRowText", () => {
 		});
 	});
 
+	test("a frugal bot shows its spend against the cap", () => {
+		const row = bot("f", {
+			policy: "frugal",
+			budget: { workflowId: "w", spent: 0.31, ceiling: 5, unit: "usd", status: "active" },
+		});
+		expect(durableBotRowText(row, NOW).meta).toEqual(["frugal · $0.31 of $5"]);
+	});
+
 	test("an idle bot without a budget shows its cumulative cost and next wake", () => {
 		const row = bot("bot-b", { totals: { ...ZERO, runs: 2, cost: 1.5 }, nextWakeAt: NOW + 300_000 });
 		expect(durableBotRowText(row, NOW)).toEqual({ state: "idle", meta: ["$1.50 total", "wakes in 5m"] });

@@ -131,6 +131,24 @@ describe("omp automation bot autonomy", () => {
 		expect((await omp("bot-set", "alpha", "--autonomy", "sometimes")).code).toBe(2);
 	});
 
+	it("caps every new bot at a frugal $10 envelope unless the owner raises it deliberately", async () => {
+		const env = (name: string) => JSON.parse(fs.readFileSync(path.join(root, "budgets", `bot-${name}.json`), "utf8"));
+		const plain = JSON.parse((await omp("bot-create", "plain", "--role", "r", "--cwd", tmp, "--json")).out);
+		expect(plain.workflowId).toBe("bot-plain");
+		expect(env("plain")).toMatchObject({ unit: "usd", ceiling: 10, status: "active" });
+		const refused = await omp("bot-create", "big", "--role", "r", "--cwd", tmp, "--budget", "25");
+		expect(refused.code).toBe(2);
+		expect(refused.err).toMatch(/--allow-over-cap/);
+		expect(await openBotStore().get("big")).toBeUndefined();
+		expect(
+			(await omp("bot-create", "big", "--role", "r", "--cwd", tmp, "--budget", "25", "--allow-over-cap")).code,
+		).toBe(0);
+		expect(env("big").ceiling).toBe(25);
+		expect((await omp("bot-set", "plain", "--policy", "standard")).code).toBe(0);
+		expect((await openBotStore().get("plain"))?.policy).toBe("standard");
+		expect((await omp("bot-set", "plain", "--policy", "wild")).code).toBe(2);
+	});
+
 	it("creates and links an approved budget envelope with --budget", async () => {
 		const created = await omp("bot-create", "alpha", "--role", "r", "--cwd", tmp, "--budget", "5", "--json");
 		expect(created.code).toBe(0);

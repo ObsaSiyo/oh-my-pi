@@ -1,11 +1,11 @@
 /**
  * `omp automation` record actions: bot-create, bot-set, bot-show, bot-rm, bot-rename, memory, artifacts.
  */
-import { BUDGET_CREATE_KIND, createEnvelope } from "../../budget/decisions";
+import { createBotEnvelope, DEFAULT_BOT_CAP_USD } from "../cap";
 import { listArtifacts, readArtifact } from "../artifacts";
 import { deleteMemory, editMemory, listMemory, type MemoryKind, memoryContext, writeMemory } from "../memory";
 import { type BotPatch, botBudgetsDir, openBotStore } from "../store";
-import { type BotAction, type BotAutonomy, type BotFlags, type BotRecord, botAutonomy } from "../types";
+import { type BotAction, type BotAutonomy, type BotFlags, type BotPolicy, type BotRecord, botAutonomy } from "../types";
 import { gitWorktreeAdapter } from "../workspace";
 
 const str = (flags: BotFlags, key: string): string | undefined =>
@@ -41,26 +41,10 @@ function autonomyFlag(flags: BotFlags): BotAutonomy | undefined | string {
 	return `Invalid --autonomy: ${value} (use full or supervised)`;
 }
 
-/**
- * Create the bot's workflow envelope (`usd` ceiling), approved by the owner creating the bot: the
- * approval is the CLI invocation itself, spent once for this creation.
- */
-async function createBotEnvelope(bot: BotRecord, workflowId: string, ceiling: number): Promise<void> {
-	const approvalId = `bot-create:${bot.id}`;
-	let spent = false;
-	await createEnvelope(
-		{ workflowId, owner: "owner", scope: "workflow", unit: "usd", ceiling },
-		{ approvalId },
-		{
-			consume: (id, kind) => {
-				if (spent || id !== approvalId || kind !== BUDGET_CREATE_KIND) return false;
-				spent = true;
-				return true;
-			},
-		},
-		{ linkWorkflow: () => {} },
-		botBudgetsDir(),
-	);
+function policyFlag(flags: BotFlags): BotPolicy | undefined | string {
+	const value = str(flags, "policy");
+	if (value === undefined || value === "frugal" || value === "standard") return value;
+	return `Invalid --policy: ${value} (use frugal or standard)`;
 }
 
 function describeBot(b: BotRecord): string {
@@ -70,7 +54,7 @@ function describeBot(b: BotRecord): string {
 export const actions: Record<string, BotAction> = {
 	"bot-create": {
 		summary:
-			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id] [--budget <usd>] [--autonomy full|supervised] [--skills a,b] [--spec path,path]",
+			"Create a bot: omp automation bot-create <name> --role <text> [--repo <git repo> | --cwd <dir>] [--model m] [--thinking t] [--tools a,b] [--workflow id] [--budget <usd>] [--autonomy full|supervised] [--skills a,b] [--spec path,path] [--policy frugal|standard] [--allow-over-cap]",
 		async run(args, flags) {
 			const [name] = args;
 			const role = str(flags, "role");
@@ -78,10 +62,19 @@ export const actions: Record<string, BotAction> = {
 				return fail("Usage: omp automation bot-create <name> --role <text> [--repo <path>]", 2);
 			const autonomy = autonomyFlag(flags);
 			if (autonomy !== undefined && autonomy !== "full" && autonomy !== "supervised") return fail(autonomy, 2);
+			const policy = policyFlag(flags);
+			if (policy !== undefined && policy !== "frugal" && policy !== "standard") return fail(policy, 2);
 			const budgetFlag = str(flags, "budget");
-			const budget = budgetFlag === undefined ? undefined : Number(budgetFlag);
+			let budget = budgetFlag === undefined ? undefined : Number(budgetFlag);
 			if (budget !== undefined && !(Number.isFinite(budget) && budget > 0))
 				return fail(`Invalid --budget: ${budgetFlag} (a positive USD amount)`, 2);
+			// B9: no bot runs uncapped. Without its own envelope it gets the $10 default.
+			if (budget !== undefined && budget > DEFAULT_BOT_CAP_USD && flags["allow-over-cap"] !== true)
+				return fail(
+					`--budget ${budget} is above the $${DEFAULT_BOT_CAP_USD} per-bot cap; add --allow-over-cap to raise it deliberately`,
+					2,
+				);
+			if (budget === undefined && str(flags, "workflow") === undefined) budget = DEFAULT_BOT_CAP_USD;
 			const repo = str(flags, "repo");
 			const store = openBotStore();
 			let bot: BotRecord;
@@ -98,6 +91,7 @@ export const actions: Record<string, BotAction> = {
 						.map(t => t.trim())
 						.filter(Boolean),
 					workflowId: str(flags, "workflow") ?? (budget !== undefined ? `bot-${name}` : undefined),
+					policy,
 					autonomy,
 					skills: list(str(flags, "skills")),
 					specs: list(str(flags, "spec")),
@@ -121,7 +115,7 @@ export const actions: Record<string, BotAction> = {
 			}
 			if (budget !== undefined && bot.workflowId) {
 				try {
-					await createBotEnvelope(bot, bot.workflowId, budget);
+					await createBotEnvelope(bot, bot.workflowId, budget, botBudgetsDir());
 				} catch (err) {
 					if (bot.repo) await gitWorktreeAdapter.remove({ cwd: bot.cwd, repo: bot.repo });
 					await store.remove(bot.id);
@@ -142,6 +136,9 @@ export const actions: Record<string, BotAction> = {
 			if (autonomy !== undefined && autonomy !== "full" && autonomy !== "supervised") return fail(autonomy, 2);
 			const patch: BotPatch = {};
 			if (autonomy !== undefined) patch.autonomy = autonomy;
+			const policy = policyFlag(flags);
+			if (policy !== undefined && policy !== "frugal" && policy !== "standard") return fail(policy, 2);
+			if (policy !== undefined) patch.policy = policy;
 			if (str(flags, "skills") !== undefined) patch.skills = list(str(flags, "skills")) ?? [];
 			if (str(flags, "spec") !== undefined) patch.specs = list(str(flags, "spec")) ?? [];
 			for (const key of ["role", "model", "workflow"] as const) {
@@ -152,7 +149,7 @@ export const actions: Record<string, BotAction> = {
 			}
 			if (Object.keys(patch).length === 0)
 				return fail(
-					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--workflow id] [--skills a,b] [--spec path]",
+					"Usage: omp automation bot-set <name> [--autonomy full|supervised] [--role t] [--model m] [--workflow id] [--skills a,b] [--spec path] [--policy frugal|standard]",
 					2,
 				);
 			try {

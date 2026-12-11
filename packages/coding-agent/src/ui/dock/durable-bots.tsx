@@ -80,7 +80,11 @@ export function durableBotRowText(row: BotPanelRow, now: number): DurableBotRowT
 	else if (row.sessionUsage)
 		meta.push(`${formatNumber(row.sessionUsage.total)} tok ${formatCost(row.sessionUsage.cost)} session`);
 	if (row.budget) {
-		meta.push(formatBudgetPair(row.budget.spent, row.budget.ceiling));
+		meta.push(
+			row.policy === "frugal"
+				? `frugal · $${row.budget.spent.toFixed(2)} of $${Number(row.budget.ceiling.toFixed(2))}`
+				: formatBudgetPair(row.budget.spent, row.budget.ceiling),
+		);
 		const left = row.budget.ceiling - row.budget.spent;
 		if (perHour && perHour > 0 && left > 0)
 			meta.push(`budget out in ${formatDuration((left / perHour) * 3_600_000)}`);

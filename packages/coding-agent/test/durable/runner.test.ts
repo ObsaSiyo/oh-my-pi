@@ -450,6 +450,9 @@ describe("Supervisor", () => {
 		expect(directive).toContain("That envelope IS the budget decision that user rules such as AGENTS.md require");
 		expect(directive).toContain("wf-1");
 		expect(directive).toContain("prefers small PRs");
+		// B8: frugal by default; the balance is never a target. B9: the child's session links to the envelope.
+		expect(directive).toContain("never a target, so do not use up the remaining balance");
+		expect(h.spawned[0].env.OMP_BOT_WORKFLOW_ID).toBe("wf-1");
 		killAll(h);
 		await sup.stop("test");
 	});

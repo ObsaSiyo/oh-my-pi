@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { getConfigRootDir, isEnoent, withFileLock } from "@oh-my-pi/pi-utils";
 import { budgetsDir } from "../budget/envelope-store";
 import { appendObservationEvent, automationJournalDir, readObservationEvents } from "../automation/observation";
-import type { BotAutonomy, BotEvent, BotEventType, BotId, BotRecord } from "./types";
+import type { BotAutonomy, BotPolicy, BotEvent, BotEventType, BotId, BotRecord } from "./types";
 
 export const BOT_NAME_RE = /^[a-z0-9-]{1,40}$/;
 export const MAX_ROLE_BYTES = 8 * 1024;
@@ -114,6 +114,7 @@ export interface CreateBotInput {
 	autonomy?: BotAutonomy;
 	skills?: string[];
 	specs?: string[];
+	policy?: BotPolicy;
 }
 
 export type BotPatch = Partial<Omit<BotRecord, "id" | "createdAt" | "updatedAt" | "revision">>;

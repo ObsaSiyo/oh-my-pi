@@ -12,6 +12,7 @@ import { installedBuildStamp } from "../automation/build-stamp";
 import { readLedger, readProjectLedger, readWorkspace } from "./panel-sources";
 import { openRoutineStore } from "./routines";
 import { openWakeQueue } from "./wakes";
+import { botPolicy } from "./cap";
 import { argsPreview, diagnose, openTool, runStartIndex, skillsRead, specsTouched } from "./diagnostics";
 import { buildSubLines, type SubLine, type SubtreeFacts } from "./subtree";
 import { type AutomationRequest, type AutomationResult, requestAutomation } from "../automation/local-endpoint";
@@ -20,7 +21,7 @@ import { type BotHost, botHost } from "./hosts";
 import { pending } from "./inbox";
 import { botsRoot } from "./store";
 import { nextRoutineFire, type StatusRow, statusRows, type SurfaceDeps } from "./surfaces";
-import type { BotEvent, BotId, BotRecord, BotState, InboxItem } from "./types";
+import type { BotEvent, BotId, BotPolicy, BotRecord, BotState, InboxItem } from "./types";
 import { fillSubagentUsage } from "./subagent-usage";
 import {
 	activeSubagents,
@@ -74,6 +75,8 @@ export interface BotPanelRow {
 	id: BotId;
 	name: string;
 	state: BotState;
+	/** Spending policy (B8). */
+	policy?: BotPolicy;
 	/** Why it is paused (budget stop). */
 	pausedReason?: string;
 	/** Start of the run in flight. */
@@ -259,6 +262,7 @@ function buildRow(
 	approvals: number,
 	pausedReason: string | undefined,
 	now: number,
+	policy?: BotPolicy,
 ): BotPanelRow {
 	const observation = live?.observation;
 	const totals = botUsageTotals(events);
@@ -268,6 +272,7 @@ function buildRow(
 		state: status.state,
 		totals,
 		pendingApprovals: approvals,
+		...(policy ? { policy } : {}),
 		...(pausedReason ? { pausedReason } : {}),
 		...(status.nextWakeAt !== undefined ? { nextWakeAt: status.nextWakeAt } : {}),
 		...(events.length > 0 ? { lastActivityAt: events[events.length - 1].ts } : {}),
@@ -608,7 +613,15 @@ export async function loadBotPanel(deps: BotPanelDeps): Promise<BotPanelRow[]> {
 					? undefined
 					: observe(deps, status.id).catch(() => undefined),
 			]);
-			const row = buildRow(status, events, live, approvals.length, byId.get(status.id)?.pausedReason, deps.now());
+			const row = buildRow(
+				status,
+				events,
+				live,
+				approvals.length,
+				byId.get(status.id)?.pausedReason,
+				deps.now(),
+				botPolicy(byId.get(status.id) ?? {}),
+			);
 			Object.assign(row, await runProgress(deps, byId.get(status.id), events));
 			row.lines = await rowLines(deps, byId.get(status.id), status, events, live, row);
 			return row;
@@ -642,7 +655,7 @@ export async function loadBotDetail(deps: BotPanelDeps, botId: BotId): Promise<B
 				...(filled.get(s.id)?.cost !== undefined ? { cost: filled.get(s.id)?.cost } : {}),
 			});
 	const row = Object.assign(
-		buildRow(status, events, live, approvals.length, bot?.pausedReason, deps.now()),
+		buildRow(status, events, live, approvals.length, bot?.pausedReason, deps.now(), botPolicy(bot ?? {})),
 		await runProgress(deps, bot, events),
 	);
 	row.lines = await rowLines(deps, bot, status, events, live, row);

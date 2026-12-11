@@ -25,6 +25,7 @@ import todoSteerPrompt from "../prompts/durable/todo-steer.md" with { type: "tex
 import unattendedTemplate from "../prompts/durable/unattended.md" with { type: "text" };
 import { defaultCollabDeps, defaultSurfaceDeps } from "./cli/surfaces";
 import { enqueueGoalResume } from "./goals";
+import { botPolicy, migrateBotEnvelopes } from "./cap";
 import { clearBotHost, writeBotHost } from "./hosts";
 import { readAdapterConfig, startHttpAdapter } from "./http-adapter";
 import { awaitDecision, decide, expireDue, openInboxItem, pauseForBudget, pending } from "./inbox";
@@ -33,6 +34,7 @@ import { openRoutineStore } from "./routines";
 import {
 	appendBotEvent,
 	type BotPatch,
+	botBudgetsDir,
 	botsRoot,
 	ensurePrivateDir,
 	openBotStore,
@@ -460,7 +462,12 @@ export class Supervisor {
 			application: this.#deps.command.application,
 			args,
 			cwd: bot.cwd,
-			env: { ...this.#deps.env, OMP_BOT_ID: bot.id },
+			// The child links its session (and so its subagents) to the bot's envelope: every run is charged to it.
+			env: {
+				...this.#deps.env,
+				OMP_BOT_ID: bot.id,
+				...(bot.workflowId ? { OMP_BOT_WORKFLOW_ID: bot.workflowId } : {}),
+			},
 		};
 	}
 
@@ -471,6 +478,7 @@ export class Supervisor {
 			role: bot.role,
 			workflowId: bot.workflowId ?? "",
 			skills: (bot.skills ?? []).join(", "),
+			frugal: botPolicy(bot) === "frugal" ? "yes" : "",
 			memory: (await this.#deps.memory?.(bot.id)) ?? "",
 		});
 	}
@@ -973,6 +981,8 @@ export function defaultSupervisorDeps(
 			},
 		},
 		async beforeTick(now) {
+			// Bots from before the per-bot cap get their $10 envelope.
+			await migrateBotEnvelopes(store, botBudgetsDir(root));
 			routines().fireRoutines(now);
 			for (const bot of await store.list()) enqueueGoalResume(root, wakes, bot.id, now);
 			await expireDue();

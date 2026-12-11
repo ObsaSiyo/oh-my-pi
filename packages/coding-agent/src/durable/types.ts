@@ -8,6 +8,9 @@ export type BotState = "idle" | "running" | "waiting_approval" | "paused" | "fai
 /** `full`: runs never stop to ask the owner (auto-review); `supervised`: decisions go to the inbox. */
 export type BotAutonomy = "full" | "supervised";
 
+/** `frugal`: spend the minimum the task needs (the default); `standard`: no such instruction. */
+export type BotPolicy = "frugal" | "standard";
+
 /** Who decided an approval a fully autonomous bot answered itself (no inbox item). */
 export const AUTO_REVIEW = "auto-review";
 
@@ -38,6 +41,8 @@ export interface BotRecord {
 	skills?: string[];
 	/** Spec files (paths) the bot works on, shown in the panel with their status and cards. */
 	specs?: string[];
+	/** Spending policy; absent: `frugal`. */
+	policy?: BotPolicy;
 	/** Absent on records that predate it: `full`. */
 	autonomy?: BotAutonomy;
 	state: BotState;
