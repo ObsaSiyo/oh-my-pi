@@ -305,6 +305,9 @@ export function entrySearchText(entry: { readonly type: string }, label: string 
 		case "reset_boundary":
 			parts.push("reset boundary");
 			break;
+		case "workflow_link":
+			parts.push("workflow link", String(record.workflowId));
+			break;
 		case "session_init":
 			parts.push("session init");
 			break;

@@ -74,6 +74,7 @@ import {
 	TEMPORARY_MODEL_CHANGE_ROLE,
 	type FileEntry,
 	type LabelEntry,
+	type WorkflowLinkEntry,
 	type ModeChangeEntry,
 	type ModelChangeEntry,
 	type ModelFallbackCause,
@@ -3058,8 +3059,11 @@ export class SessionManager {
 			options?.parentSession !== undefined && isAutomaticForkTrigger(options.forkTrigger)
 				? await this.resolveBranchOrigin(null)
 				: undefined;
+		// A child session started from this one stays inside the same workflow budget envelope.
+		const inheritedWorkflowId = options?.parentSession !== undefined ? this.getWorkflowId() : undefined;
 		await this.#drainAndCloseWriter();
 		const sessionFile = this.#resetToNewSession(options, undefined, origin);
+		if (inheritedWorkflowId !== undefined) this.linkWorkflow(inheritedWorkflowId);
 		if (options?.drop !== true) await this.ensureOnDisk();
 		return sessionFile;
 	}
@@ -4736,6 +4740,23 @@ export class SessionManager {
 		if (!this.#index.has(targetId)) throw new Error(`Entry ${targetId} not found`);
 
 		const entry: LabelEntry = { type: "label", ...this.#freshEntryFields(), targetId, label };
+		this.#recordEntry(entry);
+		return entry.id;
+	}
+
+	/** Workflow id bound by the newest `workflow_link` entry on the active branch path. */
+	getWorkflowId(): string | undefined {
+		const branch = this.getBranch();
+		for (let index = branch.length - 1; index >= 0; index--) {
+			const entry = branch[index];
+			if (entry.type === "workflow_link") return entry.workflowId;
+		}
+		return undefined;
+	}
+
+	/** Bind this session (from the current leaf on) to a workflow budget envelope. */
+	linkWorkflow(workflowId: string): string {
+		const entry: WorkflowLinkEntry = { type: "workflow_link", ...this.#freshEntryFields(), workflowId };
 		this.#recordEntry(entry);
 		return entry.id;
 	}
