@@ -41,6 +41,8 @@ interface OpenPrompt {
 	ownOutcome?: RunOutcome;
 	/** The prompt's own message on the steer or follow-up queue: the last message `onPromptQueued` reported. */
 	queuedMessage?: AgentMessage;
+	/** `onPromptQueued` reported it: the prompt went onto a queue instead of starting a turn. */
+	wasQueued?: boolean;
 	/** Settled before the yield that carries its work (see {@link RpcPromptResults.observe}). */
 	waiting: boolean;
 	/**
@@ -139,7 +141,14 @@ export class RpcPromptResults {
 	 */
 	queued(ticket: RpcPromptTicket, messages: readonly AgentMessage[]): void {
 		const open = this.#open.get(ticket);
-		if (open && this.#isQueued) open.queuedMessage = messages.at(-1);
+		if (!open) return;
+		open.wasQueued = true;
+		if (this.#isQueued) open.queuedMessage = messages.at(-1);
+	}
+
+	/** Whether the open prompt went onto a steer/follow-up queue rather than starting a turn. */
+	wasQueued(ticket: RpcPromptTicket): boolean {
+		return this.#open.get(ticket)?.wasQueued === true;
 	}
 
 	/**

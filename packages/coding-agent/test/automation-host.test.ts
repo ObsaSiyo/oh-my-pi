@@ -13,13 +13,17 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function startHost(confirm: (title: string) => Promise<boolean>) {
+function startHost(
+	confirm: (title: string, signal: AbortSignal) => Promise<boolean>,
+	admit: () => Promise<"queued" | "started"> = async () => "queued",
+	isStreaming = true,
+) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-automation-host-"));
 	dirs.push(dir);
 	const sent: string[] = [];
 	const session = {
 		subscribe: () => () => {},
-		isStreaming: true,
+		isStreaming,
 		extensionRunner: undefined,
 		scheduledPrompts: { prompts: [], onChange: () => () => {}, onEvent: () => () => {} },
 		subagentObservers: undefined,
@@ -31,10 +35,13 @@ function startHost(confirm: (title: string) => Promise<boolean>) {
 		sessionId: () => "session-1",
 		session: () => session,
 		interrupt: async () => "idle" as never,
-		confirm: (title, _message, _signal) => confirm(title),
+		confirm: (title, _message, signal) => confirm(title, signal),
 		isShuttingDown: () => false,
 		loop: () => null,
-		sendPrompt: prompt => sent.push(prompt),
+		sendPrompt: prompt => {
+			sent.push(prompt);
+			return admit();
+		},
 		controls: () => ({}) as never,
 		onPublished: () => {},
 		onUnavailable: () => {},
@@ -60,5 +67,45 @@ describe("automation host confirmation", () => {
 		expect(await first).toMatchObject({ ok: true });
 		expect(confirms).toBe(1);
 		expect(sent).toEqual(["one"]);
+	});
+
+	it("aborts an open confirmation on stop and refuses a late approval", async () => {
+		const gate = Promise.withResolvers<boolean>();
+		let confirmSignal: AbortSignal | undefined;
+		const { host, sent } = startHost((_title, signal) => {
+			confirmSignal = signal;
+			return gate.promise;
+		});
+		const result = host.controller.queuePrompt("one");
+		await Promise.resolve();
+		await Promise.resolve();
+		host.stop();
+		expect(confirmSignal?.aborted).toBe(true);
+		gate.resolve(true);
+		expect(await result).toMatchObject({ ok: false });
+		expect(sent).toEqual([]);
+		expect(host.approvals.list()).toEqual([expect.objectContaining({ kind: "queue_prompt", state: "stale" })]);
+	});
+
+	it("reports the admission the session actually gave the prompt, not the idle state it saw first", async () => {
+		// Another prompt takes the session between the reply decision and the send: this one is queued.
+		const { host } = startHost(
+			async () => true,
+			async () => "queued",
+			false,
+		);
+		const result = await host.controller.queuePrompt("one");
+		expect(result).toMatchObject({ ok: true, value: { admission: "queued" } });
+	});
+
+	it("refuses a prompt the session rejected instead of reporting it sent", async () => {
+		const { host } = startHost(
+			async () => true,
+			async () => {
+				throw new Error("Agent is busy");
+			},
+			false,
+		);
+		expect(await host.controller.queuePrompt("one")).toMatchObject({ ok: false, error: "unavailable" });
 	});
 });

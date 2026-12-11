@@ -1,5 +1,7 @@
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
+import * as automationHost from "@oh-my-pi/pi-coding-agent/automation/host";
+import type { AutomationHostController, AutomationStatus } from "@oh-my-pi/pi-coding-agent/automation/local-endpoint";
 import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { InputController } from "@oh-my-pi/pi-coding-agent/modes/controllers/input-controller";
 import type { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
@@ -234,6 +236,33 @@ describe("InteractiveMode loop auto-submit", () => {
 			expect(mode.loopModeEnabled).toBe(false);
 			expect(showStatus).toHaveBeenCalledWith(message);
 			expect(observed).toEqual(limit);
+		});
+		// `omp automation loop-stop` lands while the condition command still runs.
+		it("kills an in-flight condition on an automation stopLoop and submits nothing after", async () => {
+			const { pending, aborted } = inFlightCondition();
+			let stopLoop: AutomationHostController["stopLoop"] | undefined;
+			vi.spyOn(automationHost, "startAutomationHost").mockImplementation(adapter => {
+				stopLoop = adapter.controls({
+					approve: async () => "ok",
+					refusal: () => ({ ok: false, error: "denied", message: "" }),
+					status: () => ({ loop: adapter.loop() }) as AutomationStatus,
+				}).stopLoop;
+				return { stop: () => {} } as unknown as automationHost.AutomationHost;
+			});
+			mode.setAutomationEndpointEnabled(true);
+			const resolved = armLoop("keep going");
+			await tick();
+			expect(aborted()).toBe(false);
+
+			const status = await stopLoop!();
+			mode.setAutomationEndpointEnabled(false);
+			expect(aborted()).toBe(true);
+			expect(status.loop).toBeNull();
+
+			pending.resolve({ kind: "continue" });
+			await tick();
+			expect(resolved).toHaveLength(0);
+			expect(mode.loopModeEnabled).toBe(false);
 		});
 
 		// Esc between iterations kills the condition and skips the iteration without

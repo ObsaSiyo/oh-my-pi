@@ -8195,9 +8195,31 @@ export class InteractiveMode implements InteractiveModeContext {
 							limit: this.loopLimit ?? null,
 						}
 					: null,
-			sendPrompt: (prompt, queued) => {
-				const send = queued ? this.session.followUp(prompt) : this.session.prompt(prompt);
-				Promise.resolve(send).catch((error: unknown) => this.showError(errorMessage(error)));
+			sendPrompt: prompt => {
+				// Like the composer: queued behind a running turn, otherwise a new turn; the session decides.
+				const admission = Promise.withResolvers<"queued" | "started">();
+				let queued = false;
+				let admitted = false;
+				this.session
+					.prompt(prompt, {
+						streamingBehavior: "followUp",
+						throwOnDrop: true,
+						onPromptQueued: () => {
+							queued = true;
+						},
+						onPromptAdmitted: () => {
+							admitted = true;
+							admission.resolve(queued ? "queued" : "started");
+						},
+					})
+					.then(
+						() => admission.reject(new Error("The prompt was not sent")),
+						(error: unknown) => {
+							if (admitted) this.showError(errorMessage(error));
+							else admission.reject(error);
+						},
+					);
+				return admission.promise;
 			},
 			onScheduled: id => this.showStatus(`Scheduled prompt #${id} added by the automation endpoint.`),
 			controls: ({ approve, refusal, status }) => ({
@@ -8273,6 +8295,8 @@ export class InteractiveMode implements InteractiveModeContext {
 						sessionId,
 					);
 					if (outcome !== "ok") return refusal(outcome);
+					// Plan/vibe mode can begin while the dialog is open.
+					if (this.#goalCommandBlocked()) return goalUnavailable();
 					// The goal can complete or drop while the dialog is open: report that, not a resume.
 					if (!this.#getPausedGoalState()) {
 						return { ok: false, error: "not_found", message: "The goal is no longer paused" };

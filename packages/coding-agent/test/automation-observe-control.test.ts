@@ -106,4 +106,26 @@ describe("control observation", () => {
 		expect(cancel).toBeDefined();
 		expect(JSON.stringify(cancel?.data).length).toBeLessThan(10_000);
 	});
+
+	it("bounds the cancel message returned for a subagent", async () => {
+		const huge = "r".repeat(100_000);
+		AgentRegistry.global().register({
+			id: "sub2",
+			displayName: "sub2",
+			kind: "sub",
+			parentId: "Main",
+			status: "running",
+			session: {
+				abort: async () => {
+					throw new Error(huge);
+				},
+			} as unknown as AgentSession,
+		});
+		const { module } = setup({ getAgentId: () => "Main" } as Partial<AgentSession>);
+		const result = await module.ops.cancel_subagent.handler({ subagentId: "sub2" });
+		expect(result).toMatchObject({ ok: true, value: { messageTruncated: true } });
+		const value = result.ok ? JSON.stringify(result.value) : "";
+		expect(value.length).toBeLessThan(10_000);
+		expect(value).toContain('"messageLength":');
+	});
 });

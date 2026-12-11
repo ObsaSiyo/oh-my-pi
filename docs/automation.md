@@ -43,7 +43,7 @@ Endpoint files are removed when the session exits; files left by a killed sessio
 
 Rules:
 
-- `queue` sends the prompt the way the composer does: queued as a follow-up while a turn runs (`"admission": "queued"`), otherwise it starts a turn (`"started"`).
+- `queue` sends the prompt the way the composer does: queued as a follow-up while a turn runs (`"admission": "queued"`), otherwise it starts a turn (`"started"`). The host decides when it takes the prompt, so a turn that starts meanwhile queues it. A prompt the host does not send (an input hook handled it, or it was dropped) fails with `unavailable`.
 - `queue-remove` removes a queued message whose text matches `--prompt` exactly. `--queue` picks `followUp` (default) or `steering`. A missing message fails with `not_found`.
 - `loop-start` takes exactly one of `--iterations` (number of turns) or `--minutes`. Loops are always bounded.
 - `loop-start` also takes at most one of `--while <cmd>` (keep looping while the shell command succeeds) or `--until <cmd>` (keep looping until it succeeds), like `/loop`. The count or duration bound still applies.
@@ -65,7 +65,7 @@ Everything here reads the same live sources the terminal shows: the Subagents pa
 | `subagent-log --id <id> [--from-byte N]` | One page (up to 256 KiB) of a subagent's transcript, running or finished, with `nextByte` for the next page |
 | `jobs` | Background jobs (newest first) with their status, label, pid and output tail, plus `waitingOn`, the number still running |
 | `todos` | The session's todo phases and tasks |
-| `approvals` | Every confirmation the endpoint raises plus every extension or tool dialog open in the session (kinds `dialog:confirm`, `dialog:select`, `dialog:input`, `dialog:editor`): pending ones and the last 20 closed, each with an id, kind, effect and final state (`approved`, `answered`, `denied`, `timeout`, `cancelled` or `stale`). They are answered only at the terminal |
+| `approvals` | Every confirmation the endpoint raises plus every extension or tool dialog open in the session (kinds `dialog:confirm` (tool approval prompts too), `dialog:select`, `dialog:input`, `dialog:editor`, `dialog:ask`, `dialog:form`): pending ones and the last 20 closed, each with an id, kind, effect and final state (`approved`, `answered`, `denied`, `timeout`, `cancelled` or `stale`). They are answered only at the terminal |
 | `trace [--limit N]` | Provider request summaries for the live and most recent request: provider, model, retries, status, provider request id, timings and frame counts. Each live subagent is listed with its own live and most recent request; finished subagents are counted in `subagentsWithoutLiveSession` |
 | `logs [--level L] [--since MS] [--limit N]` | The tail of omp's log file, filtered to this process and session. Lines are redacted and capped at 2000 characters |
 
@@ -104,7 +104,7 @@ A queue draining, or a turn ending, does not mean the task is complete. The `run
 These need `--session` and do not ask for confirmation, because they only stop work:
 
 - `abort` stops the current run the way the terminal interrupt does: goal continuation and loop replay stop first, so the aborted turn does not start another. The reply lists what stopped. A run already in flight still counts any tokens it used.
-- `cancel-subagent --id <id>` stops a subagent this session started. A tombstone is recorded so it is not revived when the session is restored.
+- `cancel-subagent --id <id>` stops a subagent this session started. A tombstone is recorded so it is not revived when the session is restored. The reply's `message` (the subagent's stop outcome) is cut to 4,000 characters; when cut, the reply adds `messageTruncated: true` and the full `messageLength`.
 - `job-cancel --id <id>` cancels a background job.
 
 `trace-capture --capture start` writes to an owner-only file (`~/.omp/run/automation-journal/<session>.<startMs>-<n>.trace.jsonl`, a new file per capture): request summaries and response headers, plus every request payload as sent (the full prompt and history) and every streamed response frame. This covers the session and its subagents, including subagents running on worker threads (their bodies are forwarded to the main thread only while a capture runs). Each body record is redacted and cut to 64 KiB, with `truncated` and its full `length`. Starting a capture asks for confirmation, because the file holds your conversation; `--capture stop` does not. A capture ends at its size cap (8 MiB by default, at most 32 MiB) with reason `size_limit`; a later `--capture stop` returns that result with `alreadyStopped: true`.
@@ -128,7 +128,7 @@ Failed requests print a JSON result with `"ok": false` and an `error` code, and 
 | `busy`                     | Another automation request is already waiting for confirmation.                      |
 | `loop_active`              | Loop mode is already on. Stop it first or wait for it to finish.                     |
 | `not_found`                | No pending scheduled prompt has that id, no queued message matches, or no goal to act on. |
-| `unavailable`              | `/goal` is unavailable at the host (plan or vibe mode, or `goal.enabled` is off).   |
+| `unavailable`              | `/goal` is unavailable at the host (plan or vibe mode, or `goal.enabled` is off), or a queued prompt was not sent. |
 | `invalid_argument`         | A flag value is wrong, such as an unparsable `--when` or a non-positive bound.      |
 | `authentication_failed`    | The bearer token did not match. Usually the session restarted; run `status` again.  |
 

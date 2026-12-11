@@ -122,12 +122,17 @@ export function createControlObservation(ctx: ObservationContext, approvals: App
 					if (outcome.status === "not_found") {
 						return { ok: false, error: "not_found", message: outcome.message };
 					}
-					ctx.journal.emit(
-						"cancel",
-						{ target: "subagent", status: outcome.status, message: bounded(outcome.message, MAX_EFFECT_CHARS) },
-						{ subagentId },
-					);
-					return { ok: true, value: { subagentId, status: outcome.status, message: outcome.message } };
+					const message = bounded(outcome.message, MAX_EFFECT_CHARS);
+					ctx.journal.emit("cancel", { target: "subagent", status: outcome.status, message }, { subagentId });
+					return {
+						ok: true,
+						value: {
+							subagentId,
+							status: outcome.status,
+							message: message.text,
+							...(message.truncated ? { messageTruncated: true, messageLength: message.length } : {}),
+						},
+					};
 				},
 			},
 		},
