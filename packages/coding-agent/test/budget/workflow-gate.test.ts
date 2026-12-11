@@ -5,7 +5,12 @@ import * as path from "node:path";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { BudgetLedger } from "@oh-my-pi/pi-coding-agent/budget/ledger";
 import { type WorkflowEnvelope, writeEnvelope } from "@oh-my-pi/pi-coding-agent/budget/envelope-store";
-import { WORKFLOW_ENVELOPE_GATE, WorkflowGate } from "@oh-my-pi/pi-coding-agent/budget/workflow-gate";
+import {
+	requestReservation,
+	WORKFLOW_ENVELOPE_GATE,
+	WORKFLOW_OUTPUT_ALLOWANCE,
+	WorkflowGate,
+} from "@oh-my-pi/pi-coding-agent/budget/workflow-gate";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { CostCapError, CostGate, measuredUsage, sendThroughGate } from "@oh-my-pi/pi-coding-agent/session/cost-gate";
 
@@ -132,5 +137,34 @@ describe("WorkflowGate", () => {
 		expect(await g.admitRequest(model({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), { messages: [] })).toBe(
 			undefined,
 		);
+	});
+
+	it("reserves the prompt estimate plus a bounded output allowance, not the model's whole max output", async () => {
+		await writeEnvelope(envelope(0.1), dir);
+		// A Haiku-like card: 64k max output at $5/M would reserve $0.32 per request.
+		const haiku = { ...model({ input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 }), maxTokens: 64_000 };
+		const context = { messages: [] };
+		const admission = await gate().admitRequest(haiku, context);
+		expect(admission).toBeDefined();
+		const prompt = Math.ceil(JSON.stringify(context).length / 3);
+		const [reserved] = await new BudgetLedger(WORKFLOW, dir).entries();
+		expect(reserved).toMatchObject({
+			kind: "reserve",
+			amount: (prompt * 1.25 + WORKFLOW_OUTPUT_ALLOWANCE * 5) / 1_000_000,
+		});
+		// An explicit lower max output is the allowance.
+		expect(requestReservation(haiku, context, { maxTokens: 100 }).usd).toBe((prompt * 1.25 + 100 * 5) / 1_000_000);
+	});
+});
+
+describe("requestReservation", () => {
+	it("estimates a live context holding cyclic objects without throwing", () => {
+		const tool: Record<string, unknown> = { name: "t", description: "d", parameters: {} };
+		tool.self = tool;
+		const context = { messages: [], tools: [tool] } as never;
+		const priced = model({ input: 1, output: 2, cacheRead: 0, cacheWrite: 0 });
+		const reservation = requestReservation(priced, context);
+		expect(reservation.tokens).toBeGreaterThan(1000);
+		expect(reservation.usd).toBeGreaterThan(0);
 	});
 });

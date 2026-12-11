@@ -89,4 +89,42 @@ describe("RPC loop replay", () => {
 		expect(await run({ verdict: { kind: "error", message: "broken" } })).toEqual(["condition_error"]);
 		expect(await run({ verdict: { kind: "aborted" } })).toEqual(["stopped"]);
 	});
+
+	it("ends the loop with reason budget when the budget gate refused the iteration's request", async () => {
+		const loop: RpcLoop = {
+			prompt: "work",
+			limit: createLoopLimitRuntime({ kind: "iterations", iterations: 5 })!,
+			sessionId: "s1",
+			costCapRefusalAtRunStart: undefined,
+		};
+		let current: RpcLoop | undefined = loop;
+		const ended: Array<{ reason: string; message?: string }> = [];
+		const dispatched: RpcLoop[] = [];
+		const replay = createRpcLoopReplay({
+			current: () => current,
+			end: (done, reason, message) => {
+				ended.push({ reason, message });
+				if (current === done) current = undefined;
+			},
+			session: {
+				isStreaming: false,
+				sessionId: "s1",
+				waitForIdle: async () => {},
+				costCapRefusal: { message: "workflow-envelope: reserving 0.34 usd exceeds the admissible 0.05" },
+			},
+			isShuttingDown: () => false,
+			evaluateCondition: async () => ({ kind: "continue" }),
+			notice: () => {},
+			// The pre-check alone would admit the next iteration.
+			refuse: async () => undefined,
+			dispatch: async replayed => {
+				dispatched.push(replayed);
+			},
+		});
+		await replay(loop);
+		expect(dispatched).toEqual([]);
+		expect(ended).toEqual([
+			{ reason: "budget", message: expect.stringContaining("Loop stopped, not completed: workflow-envelope") },
+		]);
+	});
 });

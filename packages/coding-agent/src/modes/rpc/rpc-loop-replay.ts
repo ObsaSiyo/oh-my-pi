@@ -19,6 +19,8 @@ export interface RpcLoop {
 	/** A replay is between `agent_end` and dispatching its prompt. */
 	replaying?: boolean;
 	iterations?: number;
+	/** The session's cost-gate refusal when the current run started; a newer one refused this run. */
+	costCapRefusalAtRunStart?: { readonly message: string };
 }
 
 export interface RpcLoopReplayDeps {
@@ -26,7 +28,13 @@ export interface RpcLoopReplayDeps {
 	current(): RpcLoop | undefined;
 	/** End `loop` if it is still the active one, saying why. */
 	end(loop: RpcLoop, reason: LoopEndReason, message?: string): void;
-	session: { readonly isStreaming: boolean; readonly sessionId: string; waitForIdle(): Promise<void> };
+	session: {
+		readonly isStreaming: boolean;
+		readonly sessionId: string;
+		/** The latest cost-gate refusal of the session's own requests. */
+		readonly costCapRefusal?: { readonly message: string };
+		waitForIdle(): Promise<void>;
+	};
 	isShuttingDown(): boolean;
 	evaluateCondition(condition: LoopConditionConfig, signal: AbortSignal): Promise<LoopConditionVerdict>;
 	notice(level: "info" | "error", message: string): void;
@@ -47,6 +55,14 @@ export function createRpcLoopReplay(deps: RpcLoopReplayDeps): (loop: RpcLoop) =>
 		if (deps.current() !== loop) return false;
 		if (deps.isShuttingDown() || session.sessionId !== loop.sessionId) {
 			deps.end(loop, deps.isShuttingDown() ? "shutdown" : "session_switched");
+			return false;
+		}
+		// A budget gate refused the run that just ended: the loop stops on cost (never completes).
+		const runRefusal = session.costCapRefusal;
+		if (runRefusal && runRefusal !== loop.costCapRefusalAtRunStart) {
+			const message = `Loop stopped, not completed: ${runRefusal.message}`;
+			deps.end(loop, "budget", message);
+			deps.notice("error", message);
 			return false;
 		}
 		// An exhausted budget ends the loop before the condition command runs one last time for nothing.

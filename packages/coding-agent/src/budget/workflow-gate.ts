@@ -2,8 +2,8 @@
  * Workflow-envelope admission (B2) layered over a session tree's {@link CostGate}.
  *
  * {@link WorkflowGate} delegates the session cap (`session.maxCost`) to the wrapped gate. While the
- * session carries a workflow link, every chargeable request additionally reserves an upper bound
- * against the workflow's envelope in its {@link BudgetLedger} before it is sent, and settles that
+ * session carries a workflow link, every chargeable request additionally reserves an estimate (prompt plus a bounded output
+ * allowance, {@link requestReservation}) against the workflow's envelope in its {@link BudgetLedger} before it is sent, and settles that
  * reservation with the provider-measured usage once the response finishes. Without a link the gate
  * behaves exactly like the wrapped one.
  */
@@ -36,7 +36,7 @@ const IMAGE_TOKEN_BOUND = 8_000;
 /** Revision races retried before a reservation is refused. */
 const MAX_REVISION_RETRIES = 3;
 
-/** Upper bound of one operation, per envelope unit; a missing unit has no reliable bound. */
+/** Amount reserved for one operation, per envelope unit; a missing unit has no reliable amount. */
 export interface UpperBound {
 	readonly usd?: number;
 	readonly tokens?: number;
@@ -82,30 +82,52 @@ function hasKnownPrice(model: Model): boolean {
 }
 
 /**
- * Upper bound of one request: prompt tokens at the input rate plus the request's max output at the
- * output rate. A missing max output or price leaves that unit without a bound.
+ * Output tokens one request is reserved for when it does not ask for fewer. A reservation is an
+ * estimate, not a provider ceiling: the provider may produce more (up to the model's max output), and
+ * settlement records any overrun in full against the envelope.
  */
-export function requestUpperBound(model: Model, context: RequestContext, options?: RequestOptions): UpperBound {
+export const WORKFLOW_OUTPUT_ALLOWANCE = 8_192;
+
+/**
+ * Amount reserved for one request: prompt tokens at the input rate plus an output allowance (the
+ * request's max output capped at {@link WORKFLOW_OUTPUT_ALLOWANCE}) at the output rate. A missing max
+ * output or price leaves that unit without an amount.
+ */
+export function requestReservation(model: Model, context: RequestContext, options?: RequestOptions): UpperBound {
 	const maxOutput = options?.maxTokens ?? model.maxTokens ?? undefined;
 	if (maxOutput === undefined || !(maxOutput > 0)) return {};
+	const allowance = Math.min(maxOutput, WORKFLOW_OUTPUT_ALLOWANCE);
 	// Conservative prompt-token count: one token per three serialized characters, with each image's
 	// encoded bytes replaced by a fixed per-image bound.
+	// A live session context can hold cyclic objects (tools); each object is counted once.
 	let images = 0;
-	const text = JSON.stringify(context, (key, value) => {
-		if (key === "data" && typeof value === "string") {
-			images++;
-			return "";
-		}
-		return value;
-	});
+	const seen = new WeakSet<object>();
+	let text: string;
+	try {
+		text = JSON.stringify(context, (key, value) => {
+			if (key === "data" && typeof value === "string") {
+				images++;
+				return "";
+			}
+			if (typeof value === "object" && value !== null) {
+				if (seen.has(value)) return undefined;
+				seen.add(value);
+			}
+			return value;
+		});
+	} catch {
+		// Unserializable context (e.g. a BigInt): no amount, so the hard policy refuses with a budget reason.
+		return {};
+	}
 	const prompt = Math.ceil(text.length / 3) + images * IMAGE_TOKEN_BOUND;
-	const tokens = prompt + maxOutput;
+	const tokens = prompt + allowance;
 	if (!hasKnownPrice(model)) return { tokens };
 	const inputRate = Math.max(model.cost.input, model.cost.cacheWrite);
-	return { tokens, usd: (prompt * inputRate + maxOutput * model.cost.output) / 1_000_000 };
+	return { tokens, usd: (prompt * inputRate + allowance * model.cost.output) / 1_000_000 };
 }
 
-function boundFor(unit: BudgetUnit, bound: UpperBound): number | undefined {
+/** The amount `bound` holds in `unit`; `undefined` when it has none. */
+export function boundFor(unit: BudgetUnit, bound: UpperBound): number | undefined {
 	const value = unit === "usd" ? bound.usd : bound.tokens;
 	return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -255,14 +277,14 @@ export class WorkflowGate implements CostGateApi {
 		});
 	}
 
-	/** Reserves the request's upper bound; throws {@link CostCapError} naming the gate when refused. */
+	/** Reserves the request's {@link requestReservation}; throws {@link CostCapError} naming the gate when refused. */
 	async admitRequest(
 		model: Model,
 		context: RequestContext,
 		options?: RequestOptions,
 	): Promise<RequestAdmission | undefined> {
 		if (this.#workflowId() === undefined) return undefined;
-		const result = await this.reserve(crypto.randomUUID(), requestUpperBound(model, context, options));
+		const result = await this.reserve(crypto.randomUUID(), requestReservation(model, context, options));
 		if (!result.admitted) throw new CostCapError(reserveRefusal(result));
 		if (!result.linked) return undefined;
 		const { workflowId, operationId } = result;

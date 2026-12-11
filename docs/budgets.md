@@ -23,7 +23,7 @@ The session's link to its workflow (`workflow_link`) survives reopening the sess
 
 ## Endpoint ops
 
-The `omp automation` local endpoint exposes `budget_show` (a read) and `budget_raise` (`sessionId`, `ceiling`, optional `workflowId`). `budget_raise` always asks at the host and is recorded in `approvals`; the endpoint never raises a budget on its own. A ceiling at or below the current one is refused with `invalid_argument` without opening a dialog, and `budget_show` omits the owner and approver. The CLI forms are `omp automation budget-show` and `omp automation budget-raise --session <id> --ceiling <n>`. Over RPC, `get_budget` returns the linked snapshot (`null` while unlinked). Turn-starting ops are refused with `budget_exhausted` before any approval dialog opens when the envelope has no admissible balance.
+The `omp automation` local endpoint exposes `budget_show` (a read) and `budget_raise` (`sessionId`, `ceiling`, optional `workflowId`). `budget_raise` always asks at the host and is recorded in `approvals`; the endpoint never raises a budget on its own. A ceiling at or below the current one is refused with `invalid_argument` without opening a dialog, and `budget_show` omits the owner and approver. The CLI forms are `omp automation budget-show` and `omp automation budget-raise --session <id> --ceiling <n>`. Over RPC, `get_budget` returns the linked snapshot (`null` while unlinked). Turn-starting ops are refused with `budget_exhausted` before any approval dialog opens when the workflow gate would refuse the turn's next request: the check uses the same reservation estimate and headroom as the gate.
 
 ## Gate order
 
@@ -36,7 +36,9 @@ Every model turn passes the admission gates in a fixed order; the first refusing
 5. `turn-cap` — loop/schedule turn limits
 6. `max-time` — deadlines
 
-Within the workflow gate, a request whose model price is unknown is refused under the hard policy rather than admitted unpriced. A small headroom share is held back from ordinary admission.
+Within the workflow gate, a request whose model price is unknown is refused under the hard policy rather than admitted unpriced. A small headroom share (5% of the ceiling) is held back from ordinary admission.
+
+Each request reserves an estimate, not a provider ceiling: its prompt tokens (about one token per three serialized characters, a fixed allowance per image) at the input rate, plus an output allowance at the output rate. The output allowance is the request's max output tokens capped at 8,192, so a short turn on a model with a large max output (64k for Haiku 4.5) does not hold the whole worst case. A response that runs past its reservation is settled at its measured cost with the overrun recorded in full, and the next admission sees it.
 
 ## Ledger
 
@@ -44,11 +46,11 @@ Each workflow has an append-only ledger (`<workflowId>.ledger.jsonl`, mode 0600)
 
 The balance is computed from the ledger alone, so restarting, resuming a session or replacing its goal never resets it. Reservations left open by a process that ended are reported as `budget_interrupted` and stay reserved; they are never guessed settled.
 
-Once the envelope is exhausted, due scheduled prompts are dropped without being completed or retried, and `/loop` replays stop without submitting or counting an iteration. Such stops are labelled `stopped`, never `completed`.
+Once the envelope is exhausted, due scheduled prompts are dropped without being completed or retried, and `/loop` replays stop without submitting or counting an iteration. A loop whose iteration the gate refuses mid-request ends with reason `budget` too, instead of pausing for a retry. Such stops are labelled `stopped`, never `completed`.
 
 ## Visibility
 
-One snapshot feeds every surface: `/budget show`, `omp automation` status, RPC `get_budget` and the status-line segment (`budget $1.20/$5.00 stopped`). It reports scope, unit, period, ceiling, reserved, measured, estimated, unknown operations, remaining (negative after an overrun), provenance and status (`active`, `stopped`, `closed`, `unknown`). It carries no owner, approver or account identity. Budget events (`budget_reserve`, `budget_settle`, `budget_refused`, `budget_revised`, `budget_interrupted`) appear in the automation event journal.
+One snapshot feeds every surface: `/budget show`, `omp automation` status, RPC `get_budget` and the status-line segment (`budget $1.20/$5.00 stopped`), shown in the `default` preset while the session is linked to a workflow (add `budget` to the segments of other presets or a custom layout). It reports scope, unit, period, ceiling, reserved, measured, estimated, unknown operations, remaining (negative after an overrun), provenance and status (`active`, `stopped`, `closed`, `unknown`). It carries no owner, approver or account identity. Budget events (`budget_reserve`, `budget_settle`, `budget_refused`, `budget_revised`, `budget_interrupted`) appear in the automation event journal.
 
 ## Non-goals
 

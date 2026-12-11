@@ -10,7 +10,7 @@ import { isAdmissionOpen } from "./decisions";
 import { budgetsDir, readEnvelope } from "./envelope-store";
 import { emitBudgetEvent } from "./events";
 import { BudgetLedger } from "./ledger";
-import { DEFAULT_WORKFLOW_HEADROOM, WORKFLOW_ENVELOPE_GATE } from "./workflow-gate";
+import { boundFor, DEFAULT_WORKFLOW_HEADROOM, type UpperBound, WORKFLOW_ENVELOPE_GATE } from "./workflow-gate";
 
 /** Gates in evaluation order. */
 export const ADMISSION_GATES = [
@@ -50,6 +50,11 @@ export interface AdmissionContext {
 	costGate?: Pick<CostGateApi, "check">;
 	/** Linked workflow; its envelope must be known, active and hold admissible balance. */
 	workflowId?: string;
+	/**
+	 * What the work's next request would reserve (`requestReservation`); admission then applies
+	 * the gate's own test. Without it, any admissible balance admits.
+	 */
+	reservation?: UpperBound;
 	/** Directory holding envelopes and ledgers; defaults to {@link budgetsDir}. */
 	budgetsDir?: string;
 	/** Goal whose token budget the new work continues. */
@@ -81,7 +86,11 @@ function exhaustedQuota(ctx: NonNullable<AdmissionContext["quota"]>, now: number
 	return undefined;
 }
 
-async function workflowRefusal(workflowId: string, dir: string): Promise<string | undefined> {
+async function workflowRefusal(
+	workflowId: string,
+	dir: string,
+	reservation: UpperBound | undefined,
+): Promise<string | undefined> {
 	const read = await readEnvelope(workflowId, dir);
 	if (read.state === "unknown") {
 		return `envelope ${workflowId} is unknown (${read.reason}); an unknown balance is not unlimited`;
@@ -90,8 +99,17 @@ async function workflowRefusal(workflowId: string, dir: string): Promise<string 
 	if (!isAdmissionOpen(read)) return `envelope ${workflowId} is ${envelope.status}`;
 	const balance = await new BudgetLedger(workflowId, dir).balance(envelope.ceiling);
 	const admissible = balance.remaining - envelope.ceiling * DEFAULT_WORKFLOW_HEADROOM;
-	if (admissible > 0) return undefined;
-	return `envelope ${workflowId} has no admissible balance (${Math.max(0, balance.remaining)} of ${envelope.ceiling} ${envelope.unit} remaining)`;
+	if (reservation === undefined) {
+		if (admissible > 0) return undefined;
+		return `envelope ${workflowId} has no admissible balance (${Math.max(0, balance.remaining)} of ${envelope.ceiling} ${envelope.unit} remaining)`;
+	}
+	// The same test the workflow gate applies to the request this work would send.
+	const amount = boundFor(envelope.unit, reservation);
+	if (amount === undefined) {
+		return `envelope ${workflowId}: no reliable upper bound in ${envelope.unit} (unknown model price or max output)`;
+	}
+	if (amount <= admissible) return undefined;
+	return `envelope ${workflowId}: reserving ${amount} ${envelope.unit} exceeds the admissible ${Math.max(0, admissible)} of ${envelope.ceiling}`;
 }
 
 /** Checks every applicable gate in {@link ADMISSION_GATES} order; the first refusal wins. */
@@ -104,7 +122,7 @@ export async function evaluateAdmission(ctx: AdmissionContext): Promise<Admissio
 	const cost = ctx.costGate?.check();
 	if (cost) return refuse("session.maxCost", cost.message);
 	if (ctx.workflowId) {
-		const reason = await workflowRefusal(ctx.workflowId, ctx.budgetsDir ?? budgetsDir());
+		const reason = await workflowRefusal(ctx.workflowId, ctx.budgetsDir ?? budgetsDir(), ctx.reservation);
 		if (reason) return refuse(WORKFLOW_ENVELOPE_GATE, reason);
 	}
 	const goal = ctx.goal;

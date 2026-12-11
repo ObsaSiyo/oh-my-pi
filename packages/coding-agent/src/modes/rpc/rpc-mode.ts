@@ -2314,6 +2314,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		goalController.observe(event);
 		promptResults.observe(event);
 		settleWatcher.observe(event);
+		if (event.type === "agent_start" && rpcLoop) rpcLoop.costCapRefusalAtRunStart = session.costCapRefusal;
 		if (event.type === "agent_end" && rpcLoop) {
 			const loop = rpcLoop;
 			// Defer past the run teardown so `isStreaming` reflects whether another turn took over.

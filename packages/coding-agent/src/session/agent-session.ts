@@ -158,7 +158,7 @@ import {
 	evaluateAdmission,
 	reportAdmissionRefusal,
 } from "../budget/admission";
-import { WorkflowGate } from "../budget/workflow-gate";
+import { requestReservation, WorkflowGate } from "../budget/workflow-gate";
 import { planParallel } from "../auto-parallel/planner";
 import { classifyAutoPrewalk } from "../auto-prewalk/classifier";
 import { reset as resetCapabilities } from "../capability";
@@ -5001,6 +5001,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			? sessionActiveAccount(this.#modelRegistry.authStorage, model.provider, this.sessionId)
 			: undefined;
 		const active = this.#goalModeState?.enabled ? this.#goalModeState.goal : undefined;
+		const workflowId = this.sessionManager.getWorkflowId();
 		return {
 			quota: model
 				? {
@@ -5011,7 +5012,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					}
 				: undefined,
 			costGate: this.#costGate,
-			workflowId: this.sessionManager.getWorkflowId(),
+			workflowId,
+			// What the next request would reserve, so a turn the workflow gate would refuse is refused here.
+			reservation:
+				model && workflowId !== undefined
+					? requestReservation(model, {
+							systemPrompt: this.agent.state.systemPrompt,
+							messages: convertToLlm(this.agent.state.messages, model, this.#obfuscator),
+							tools: this.agent.state.tools,
+						})
+					: undefined,
 			goal: options?.goal === undefined ? active : (options.goal ?? undefined),
 			turnsRemaining: options?.turnsRemaining,
 			deadlineAt:

@@ -83,6 +83,7 @@ import type {
 } from "../extensibility/extensions/types";
 import type { Skill } from "../extensibility/skills";
 import { type FileSlashCommand, loadSlashCommands } from "../extensibility/slash-commands";
+import type { CostCapRefusal } from "../session/cost-gate";
 import { rescopeSessionToCwd } from "../session/cwd-rescope";
 import { copyLocalArtifacts, type LocalProtocolOptions, resolveLocalRoot } from "../internal-urls";
 
@@ -2628,10 +2629,15 @@ export class InteractiveMode implements InteractiveModeContext {
 				this.#followTrayMain(event);
 				if (event.type === "model_changed") this.session.prewarmModelConnection();
 				if (event.type === "config_warnings_changed") this.#syncHeaderExtras();
+				if (event.type === "agent_start") this.#costCapRefusalAtRunStart = this.session.costCapRefusal;
 				// A terminal provider failure is not a loop yield: resubmitting would only append turns.
 				if (event.type === "agent_end") {
 					const last = event.messages.findLast(message => message.role === "assistant");
-					if (last?.stopReason === "error" && this.loopModeEnabled && this.loopPrompt) {
+					const refusal = this.session.costCapRefusal;
+					if (refusal && refusal !== this.#costCapRefusalAtRunStart && this.loopModeEnabled) {
+						// A budget gate refused this run's request: the loop stops on cost, not paused for a retry.
+						this.disableLoopMode(`Loop stopped, not completed: ${refusal.message}`, "budget");
+					} else if (last?.stopReason === "error" && this.loopModeEnabled && this.loopPrompt) {
 						this.pauseLoop();
 					} else if (this.onInputCallback) {
 						this.#scheduleLoopAutoSubmit();
@@ -8211,6 +8217,8 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	/** The running automation endpoint; set while `/automation` or the setting has it on. */
 	#automationHost: AutomationHost | undefined;
+	/** The session's cost-gate refusal when the current run started; a newer one refused this run. */
+	#costCapRefusalAtRunStart: CostCapRefusal | undefined;
 	/** Socket/pipe path once the endpoint is published. */
 	#automationEndpointPath: string | undefined;
 

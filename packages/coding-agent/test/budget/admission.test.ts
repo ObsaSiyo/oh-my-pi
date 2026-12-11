@@ -113,6 +113,29 @@ describe("evaluateAdmission", () => {
 			gate: "workflow-envelope",
 		});
 	});
+
+	it("refuses work whose next request's reservation exceeds the admissible balance, as the gate would", async () => {
+		await writeEnvelope(envelope("active", 1), dir);
+		await new BudgetLedger(WORKFLOW, dir).append({
+			kind: "reserve",
+			operationId: "op",
+			amount: 0.6,
+			at: "t",
+			revision: 1,
+		});
+		// 0.35 admissible (0.4 remaining less 5% headroom): positive, yet the request needs 0.5.
+		const ctx = { workflowId: WORKFLOW, budgetsDir: dir };
+		expect(await evaluateAdmission({ ...ctx, reservation: { usd: 0.3 } })).toEqual({ ok: true });
+		expect(await evaluateAdmission({ ...ctx, reservation: { usd: 0.5 } })).toMatchObject({
+			ok: false,
+			gate: "workflow-envelope",
+			reason: expect.stringContaining("exceeds the admissible"),
+		});
+		expect(await evaluateAdmission({ ...ctx, reservation: { tokens: 10 } })).toMatchObject({
+			ok: false,
+			reason: expect.stringContaining("no reliable"),
+		});
+	});
 });
 
 /** Polls `done` on real timers; fails after two seconds. */
@@ -185,5 +208,26 @@ describe("exhausted envelope stops automated turns", () => {
 		expect(events).toEqual([expect.objectContaining({ kind: "budget_refused", gate: "workflow-envelope" })]);
 		mode.onInputCallback?.({ text: "", cancelled: true, started: false });
 		await input;
+	});
+});
+
+describe("automated-turn pre-check uses the gate's reservation", () => {
+	const harness = useModeHarness({}, "all");
+
+	it("refuses up front a turn the workflow gate would refuse, though the balance is positive", async () => {
+		const { session } = harness;
+		session.sessionManager.linkWorkflow(WORKFLOW);
+		// 100 tokens left: positive, but below any request's prompt plus output allowance.
+		vi.spyOn(envelopeStore, "readEnvelope").mockResolvedValue({
+			state: "known",
+			envelope: { ...envelope("active", 100), unit: "tokens" },
+		});
+		const context = session.admissionContext();
+		expect(context.reservation?.tokens).toBeGreaterThan(100);
+		const refusal = await session.refuseAutomatedTurn("next", "Loop replay");
+		expect(refusal).toMatchObject({
+			gate: "workflow-envelope",
+			reason: expect.stringContaining("exceeds the admissible"),
+		});
 	});
 });
